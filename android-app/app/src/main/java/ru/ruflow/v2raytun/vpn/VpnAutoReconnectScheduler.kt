@@ -134,7 +134,19 @@ class VpnAutoReconnectReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                // Check real internet connectivity BEFORE waking RuFlowVpnService or scanning servers
+                // Fast path (Android 12–17 FGS-restriction proof!): if RuFlowVpnService is already alive
+                // in zero-CPU auto-reconnect standby, wake it directly in-process so it can check internet
+                // and launch Xray without hitting ForegroundServiceStartNotAllowedException.
+                if (VpnRuntimeState.notifyAutoReconnectAlarmTick()) {
+                    DiagnosticLogger.info(
+                        LogCategory.WATCHDOG,
+                        "Таймер авто-восстановления сработал — разбудил службу ожидания напрямую."
+                    )
+                    return@launch
+                }
+
+                // Cold-process fallback (if Android killed the app process while waiting):
+                // Check real internet connectivity BEFORE attempting to wake RuFlowVpnService.
                 if (!ServerPinger.hasRealInternetConnectivity(appCtx, forceFresh = true)) {
                     DiagnosticLogger.info(
                         LogCategory.WATCHDOG,
@@ -156,7 +168,7 @@ class VpnAutoReconnectReceiver : BroadcastReceiver() {
                 }.onFailure { err ->
                     DiagnosticLogger.warn(
                         LogCategory.WATCHDOG,
-                        "Не удалось запустить службу авто-восстановления (${err.javaClass.simpleName}: ${err.message}); повторю позже."
+                        "Android ограничил фоновый запуск службы (${err.javaClass.simpleName}: ${err.message}); повторю позже."
                     )
                     VpnAutoReconnectScheduler.scheduleAfterError(appCtx, settings)
                 }

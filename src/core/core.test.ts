@@ -770,4 +770,15 @@ test('zipBuilder & Android 16 repo: creates valid ZIP archive and verifies real 
   assert.match(vpnServiceContent, /connectionState\.value != ConnectionState\.FAILED_CUTOFF/);
   assert.doesNotMatch(xrayConfigContent, /put\("allowInsecure"/);
   assert.match(xrayConfigContent, /verifyPeerCertByName/);
+
+  // 14. Reliable 15/20-min auto-reconnect standby & RU/IPv6-safe internet reachability check
+  assert.match(vpnServiceContent, /ACTION_CANCEL_AUTO_RECONNECT/);
+  assert.match(vpnServiceContent, /fun startAutoReconnectStandby/);
+  assert.match(vpnServiceContent, /fun notifyAutoReconnectAlarmTick/);
+  assert.match(vpnServiceContent, /SystemClock\.elapsedRealtime\(\)/);
+  assert.match(vpnServiceContent, /buildAutoReconnectStandbyNotification/);
+  assert.match(autoReconnectContent, /VpnRuntimeState\.notifyAutoReconnectAlarmTick\(\)/);
+  assert.match(pingerContent, /probeEndpointsParallel/);
+  assert.match(pingerContent, /probeDirectHttpsFallback/);
+  assert.match(pingerContent, /77\.88\.55\.242/);
 });

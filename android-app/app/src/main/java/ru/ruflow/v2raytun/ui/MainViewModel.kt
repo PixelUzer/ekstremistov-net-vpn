@@ -847,6 +847,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (!sanitized.autoReconnectOnError) {
             VpnAutoReconnectScheduler.cancel(getApplication())
+            if (connectionState.value == ConnectionState.FAILED_CUTOFF) {
+                val ctx = getApplication<Application>()
+                val cancelIntent = Intent(ctx, RuFlowVpnService::class.java).apply {
+                    action = RuFlowVpnService.ACTION_CANCEL_AUTO_RECONNECT
+                }
+                runCatching { ctx.startService(cancelIntent) }
+            }
         } else if (
             connectionState.value == ConnectionState.FAILED_CUTOFF &&
             (prev.autoReconnectOnError != sanitized.autoReconnectOnError ||

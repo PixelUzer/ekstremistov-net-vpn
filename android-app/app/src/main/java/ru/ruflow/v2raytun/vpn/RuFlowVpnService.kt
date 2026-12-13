@@ -17,6 +17,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 object VpnRuntimeState {
@@ -178,6 +180,11 @@ object VpnRuntimeState {
             if (currentState == ConnectionState.CONNECTED) {
                 _connectionState.value = ConnectionState.DISCONNECTED
             }
+        } else if (!systemVpnActive &&
+            persistedStateName == ConnectionState.FAILED_CUTOFF.name &&
+            currentState == ConnectionState.DISCONNECTED
+        ) {
+            _connectionState.value = ConnectionState.FAILED_CUTOFF
         }
     }
 
@@ -308,6 +315,15 @@ object VpnRuntimeState {
         }
     }
 
+    @Volatile
+    var onAutoReconnectAlarmTick: (() -> Unit)? = null
+
+    fun notifyAutoReconnectAlarmTick(): Boolean {
+        val cb = onAutoReconnectAlarmTick ?: return false
+        cb.invoke()
+        return true
+    }
+
     fun clearLogs() {
         _logs.value = emptyList()
     }
@@ -321,6 +337,7 @@ class RuFlowVpnService : VpnService() {
         const val ACTION_PAUSE_15M = "ru.ruflow.v2raytun.ACTION_PAUSE_15M"
         const val ACTION_SWITCH_NEXT = "ru.ruflow.v2raytun.ACTION_SWITCH_NEXT"
         const val ACTION_AUTO_RECONNECT = "ru.ruflow.v2raytun.ACTION_AUTO_RECONNECT"
+        const val ACTION_CANCEL_AUTO_RECONNECT = "ru.ruflow.v2raytun.ACTION_CANCEL_AUTO_RECONNECT"
         const val ACTION_REFRESH_NOTIFICATION = "ru.ruflow.v2raytun.ACTION_REFRESH_NOTIFICATION"
 
         private const val CHANNEL_STATUS = "ruflow_vpn_status"
@@ -335,12 +352,15 @@ class RuFlowVpnService : VpnService() {
     private var failoverJob: Job? = null
     private var pauseJob: Job? = null
     private var bootStartJob: Job? = null
+    private var autoReconnectJob: Job? = null
     private var pausedServer: VpnServer? = null
     private var lastBypassedCount: Int = 0
     private val failedIdsInSession = LinkedHashSet<String>()
 
-    // Event-driven wake signal for Watchdog (zero polling in offline/Doze/screen-off standby!)
+    // Event-driven wake signals for Watchdog & Auto-Reconnect standby (zero polling in offline/Doze/screen-off!)
     private val watchdogWakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private val autoReconnectWakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private val autoReconnectAlarmTickArrived = AtomicBoolean(false)
     private var powerReceiverRegistered = false
     private var networkCallbackRegistered = false
     private var physicalNetworkCallbackRegistered = false
@@ -349,12 +369,14 @@ class RuFlowVpnService : VpnService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> {
-                    // User woke device: wake Watchdog immediately so any stale server fails over right away
+                    // User woke device: wake Watchdog & check elapsed Auto-Reconnect deadline immediately
                     watchdogWakeChannel.trySend(Unit)
+                    autoReconnectWakeChannel.trySend(Unit)
                 }
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     if (!isDeviceInDozeMode()) {
                         watchdogWakeChannel.trySend(Unit)
+                        autoReconnectWakeChannel.trySend(Unit)
                     }
                 }
             }
@@ -364,6 +386,7 @@ class RuFlowVpnService : VpnService() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             watchdogWakeChannel.trySend(Unit)
+            autoReconnectWakeChannel.trySend(Unit)
         }
     }
 
@@ -373,6 +396,7 @@ class RuFlowVpnService : VpnService() {
         override fun onAvailable(network: Network) {
             ServerPinger.updateTrackedPhysicalNetwork(network)
             watchdogWakeChannel.trySend(Unit)
+            autoReconnectWakeChannel.trySend(Unit)
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -381,6 +405,7 @@ class RuFlowVpnService : VpnService() {
                 !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             ) {
                 ServerPinger.updateTrackedPhysicalNetwork(network)
+                autoReconnectWakeChannel.trySend(Unit)
             }
         }
 
@@ -482,14 +507,25 @@ class RuFlowVpnService : VpnService() {
                 bootStartJob?.cancel()
                 failoverJob?.cancel()
                 failoverJob = null
+                cancelAutoReconnectStandby()
                 VpnAutoReconnectScheduler.cancel(this)
                 stopVpnInternal("VPN отключён пользователем.", isOutageCutoff = false)
+                return START_NOT_STICKY
+            }
+            ACTION_CANCEL_AUTO_RECONNECT -> {
+                cancelAutoReconnectStandby()
+                VpnAutoReconnectScheduler.cancel(this)
+                if (VpnRuntimeState.connectionState.value == ConnectionState.FAILED_CUTOFF) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_PAUSE_15M -> {
                 bootStartJob?.cancel()
                 failoverJob?.cancel()
                 failoverJob = null
+                cancelAutoReconnectStandby()
                 VpnAutoReconnectScheduler.cancel(this)
                 pauseVpnForConfiguredDuration()
                 return START_STICKY
@@ -506,6 +542,7 @@ class RuFlowVpnService : VpnService() {
             }
             ACTION_AUTO_RECONNECT -> {
                 cancelPauseTimer()
+                cancelAutoReconnectStandby()
                 bootStartJob?.cancel()
                 failoverJob?.cancel()
                 failoverJob = null
@@ -530,18 +567,21 @@ class RuFlowVpnService : VpnService() {
                 )
                 failoverJob = serviceScope.launch {
                     if (!ServerPinger.hasRealInternetConnectivity(this@RuFlowVpnService, forceFresh = true)) {
+                        VpnRuntimeState.setDeviceInternetOffline(true)
                         stopVpnInternal(
                             "Авто-восстановление: на устройстве нет рабочего интернета.",
                             isOutageCutoff = true
                         )
                         return@launch
                     }
+                    VpnRuntimeState.setDeviceInternetOffline(false)
                     attemptFailoverSwitch("Авто-восстановление после ошибки")
                 }
-                return START_NOT_STICKY
+                return START_STICKY
             }
             else -> {
                 cancelPauseTimer()
+                cancelAutoReconnectStandby()
                 bootStartJob?.cancel()
                 failoverJob?.cancel()
                 failoverJob = null
@@ -631,9 +671,11 @@ class RuFlowVpnService : VpnService() {
         failoverJob?.cancel()
         failoverJob = null
         cancelPauseTimer()
+        cancelAutoReconnectStandby()
         watchdogJob?.cancel()
         watchdogJob = null
         watchdogWakeChannel.close()
+        autoReconnectWakeChannel.close()
         XrayCoreBridge.stopCore()
         ByeDpiCoreBridge.stop()
         TgWsProxyBridge.stop()
@@ -647,6 +689,13 @@ class RuFlowVpnService : VpnService() {
         serviceScope.cancel()
         DiagnosticLogger.flushPendingNow()
         super.onDestroy()
+    }
+
+    private fun cancelAutoReconnectStandby() {
+        autoReconnectJob?.cancel()
+        autoReconnectJob = null
+        autoReconnectAlarmTickArrived.set(false)
+        VpnRuntimeState.onAutoReconnectAlarmTick = null
     }
 
     private fun cancelPauseTimer() {
@@ -1370,6 +1419,7 @@ class RuFlowVpnService : VpnService() {
         failoverJob?.cancel()
         failoverJob = null
         cancelPauseTimer()
+        cancelAutoReconnectStandby()
         watchdogJob?.cancel()
         watchdogJob = null
         XrayCoreBridge.stopCore()
@@ -1382,7 +1432,10 @@ class RuFlowVpnService : VpnService() {
 
         if (isOutageCutoff) {
             val settings = VpnRuntimeState.watchdogSettings
-            val scheduledMins = if (settings.autoReconnectOnError && VpnRuntimeState.serverPool.isNotEmpty()) {
+            val canAutoReconnect = settings.autoReconnectOnError &&
+                VpnRuntimeState.serverPool.isNotEmpty() &&
+                VpnService.prepare(this) == null
+            val scheduledMins = if (canAutoReconnect) {
                 VpnAutoReconnectScheduler.scheduleAfterError(this, settings)
             } else {
                 VpnAutoReconnectScheduler.cancel(this)
@@ -1397,6 +1450,13 @@ class RuFlowVpnService : VpnService() {
             VpnRuntimeState.setCutoffMessage(finalMessage)
             VpnRuntimeState.addLog("error", finalMessage)
             postCutoffNotification(finalMessage)
+
+            if (scheduledMins != null) {
+                // Keep RuFlowVpnService in zero-CPU standby (Xray/TUN completely stopped) so Android 12–17
+                // never blocks scheduled recovery with ForegroundServiceStartNotAllowedException.
+                startAutoReconnectStandby(scheduledMins)
+                return
+            }
         } else {
             VpnAutoReconnectScheduler.cancel(this)
             VpnRuntimeState.setConnectionState(ConnectionState.DISCONNECTED, this)
@@ -1405,6 +1465,116 @@ class RuFlowVpnService : VpnService() {
 
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    /**
+     * Zero-CPU foreground standby after an error disconnect (`FAILED_CUTOFF`).
+     * Tunnel & Xray are completely stopped; wakes on real elapsed time (`AlarmManager` ELAPSED_REALTIME_WAKEUP
+     * tick + screen/network wake check), verifies real internet, and launches failover directly inside the
+     * running foreground service so Android 12–17 background FGS restrictions can never block auto-reconnect.
+     */
+    private fun startAutoReconnectStandby(initialIntervalMinutes: Int) {
+        cancelAutoReconnectStandby()
+
+        val initialNextWallMs = System.currentTimeMillis() + initialIntervalMinutes * 60_000L
+        val initialNextTimeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(initialNextWallMs))
+        startForegroundCompat(
+            buildAutoReconnectStandbyNotification(
+                nextTimeStr = initialNextTimeStr,
+                detail = "Проверка интернета и повторное подключение в $initialNextTimeStr"
+            )
+        )
+
+        VpnRuntimeState.onAutoReconnectAlarmTick = {
+            autoReconnectAlarmTickArrived.set(true)
+            autoReconnectWakeChannel.trySend(Unit)
+        }
+
+        autoReconnectJob = serviceScope.launch {
+            var targetElapsedMs = SystemClock.elapsedRealtime() + initialIntervalMinutes * 60_000L
+            while (isActive) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val remainingMs = targetElapsedMs - nowElapsed
+                if (remainingMs > 0L) {
+                    withTimeoutOrNull(remainingMs) {
+                        autoReconnectWakeChannel.receive()
+                    }
+                    if (!isActive) return@launch
+                    val alarmFired = autoReconnectAlarmTickArrived.getAndSet(false)
+                    val afterWakeElapsed = SystemClock.elapsedRealtime()
+                    // Ignore early screen/network wakes until the scheduled elapsed interval (or AlarmManager tick) arrives
+                    if (!alarmFired && afterWakeElapsed + 2_000L < targetElapsedMs) {
+                        continue
+                    }
+                } else {
+                    autoReconnectAlarmTickArrived.set(false)
+                }
+
+                val liveSettings = SubscriptionParser.loadWatchdogSettings(this@RuFlowVpnService)
+                VpnRuntimeState.watchdogSettings = liveSettings
+                if (!liveSettings.autoReconnectOnError ||
+                    VpnRuntimeState.connectionState.value != ConnectionState.FAILED_CUTOFF
+                ) {
+                    VpnAutoReconnectScheduler.cancel(this@RuFlowVpnService)
+                    VpnRuntimeState.onAutoReconnectAlarmTick = null
+                    return@launch
+                }
+
+                if (VpnService.prepare(this@RuFlowVpnService) != null) {
+                    DiagnosticLogger.warn(
+                        LogCategory.WATCHDOG,
+                        "Авто-восстановление остановлено: требуется системное разрешение VPN."
+                    )
+                    VpnAutoReconnectScheduler.cancel(this@RuFlowVpnService)
+                    VpnRuntimeState.onAutoReconnectAlarmTick = null
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@launch
+                }
+
+                val hasNet = ServerPinger.hasRealInternetConnectivity(this@RuFlowVpnService, forceFresh = true)
+                if (!hasNet) {
+                    VpnRuntimeState.setDeviceInternetOffline(true)
+                    val nextMins = VpnAutoReconnectScheduler.scheduleAfterError(this@RuFlowVpnService, liveSettings)
+                        ?: VpnAutoReconnectScheduler.computeEffectiveIntervalMinutes(this@RuFlowVpnService, liveSettings)
+                    targetElapsedMs = SystemClock.elapsedRealtime() + nextMins * 60_000L
+                    val nextTimeStr = SimpleDateFormat("HH:mm", Locale.getDefault())
+                        .format(Date(System.currentTimeMillis() + nextMins * 60_000L))
+                    DiagnosticLogger.info(
+                        LogCategory.WATCHDOG,
+                        "Авто-восстановление отложено: на устройстве нет рабочего интернета. Следующая проверка в $nextTimeStr."
+                    )
+                    startForegroundCompat(
+                        buildAutoReconnectStandbyNotification(
+                            nextTimeStr = nextTimeStr,
+                            detail = "Нет интернета · следующая проверка в $nextTimeStr"
+                        )
+                    )
+                    continue
+                }
+
+                VpnRuntimeState.setDeviceInternetOffline(false)
+                VpnAutoReconnectScheduler.cancel(this@RuFlowVpnService)
+                VpnRuntimeState.onAutoReconnectAlarmTick = null
+                DiagnosticLogger.info(
+                    LogCategory.WATCHDOG,
+                    "Интернет доступен — запускаю авто-восстановление и поиск рабочего сервера."
+                )
+                failedIdsInSession.clear()
+                VpnRuntimeState.setConnectionState(ConnectionState.SWITCHING, this@RuFlowVpnService)
+                startForegroundCompat(
+                    buildStatusNotification(
+                        title = "Экстремистов.net · Авто-восстановление...",
+                        text = "Интернет доступен · ищу рабочий сервер"
+                    )
+                )
+                // Run failover in failoverJob so a subsequent cutoff cleanly cancels failoverJob without racing autoReconnectJob
+                failoverJob = serviceScope.launch {
+                    attemptFailoverSwitch("Авто-восстановление после ошибки")
+                }
+                return@launch
+            }
+        }
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -1502,6 +1672,39 @@ class RuFlowVpnService : VpnService() {
                 android.R.drawable.ic_media_play,
                 "Включить сейчас",
                 resumePendingIntent
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Выключить",
+                stopPendingIntent
+            )
+            .build()
+    }
+
+    private fun buildAutoReconnectStandbyNotification(
+        nextTimeStr: String,
+        detail: String
+    ): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            3,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val retryNowIntent = serviceActionPendingIntent(ACTION_AUTO_RECONNECT, 14)
+        val stopPendingIntent = serviceActionPendingIntent(ACTION_STOP, 15)
+
+        return NotificationCompat.Builder(this, CHANNEL_STATUS)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Экстремистов.net · Авто-восстановление в $nextTimeStr")
+            .setContentText(detail)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openIntent)
+            .addAction(
+                android.R.drawable.ic_media_play,
+                "Включить сейчас",
+                retryNowIntent
             )
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,

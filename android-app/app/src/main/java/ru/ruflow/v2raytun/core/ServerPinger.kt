@@ -4,10 +4,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -17,9 +19,11 @@ import ru.ruflow.v2raytun.model.ServerStatus
 import ru.ruflow.v2raytun.model.VpnProtocol
 import ru.ruflow.v2raytun.model.VpnServer
 import ru.ruflow.v2raytun.vpn.XrayCoreBridge
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -53,13 +57,15 @@ object ServerPinger {
         trackedPhysicalNetwork = network
     }
 
-    // Direct upstream endpoints (both RU and global) to distinguish "dead mobile data / Wi-Fi without internet"
-    // from "ISP blocked foreign VPN server while device internet itself works".
+    // Direct upstream endpoints (RU + global, preferring port 443 over TCP 53 which mobile ISPs often block)
+    // to distinguish "dead mobile data / Wi-Fi without internet" from "ISP blocked foreign VPN server".
     private val directConnectivityProbes = listOf(
-        "77.88.8.8" to 53,
+        "77.88.55.242" to 443,
+        "ya.ru" to 443,
+        "vk.com" to 443,
+        "8.8.8.8" to 443,
         "1.1.1.1" to 443,
-        "8.8.8.8" to 53,
-        "ya.ru" to 443
+        "77.88.8.8" to 53
     )
 
     data class WatchdogProbeResult(
@@ -141,9 +147,9 @@ object ServerPinger {
     /**
      * Two-tier real internet connectivity verification:
      * 1. Instant OS check (interface + INTERNET capability).
-     * 2. Fast parallel direct TCP reachability probe (1.4s max) across RU + global endpoints bound
-     *    to the physical network, with direct socket fallback (app is excluded via addDisallowedApplication)
-     *    so Wi-Fi/LTE handoffs never falsely report "offline" on Android 16/17.
+     * 2. Fast parallel direct TCP reachability probe with instant early-exit on first success
+     *    (~30ms normally, up to 3.5s budget for cold LTE/5G radio wake-up after Doze/idle) across
+     *    RU + global port-443 endpoints, plus default-socket and HTTP fallback for IPv6/NAT64 carriers.
      */
     suspend fun hasRealInternetConnectivity(
         context: Context,
@@ -163,56 +169,30 @@ object ServerPinger {
             ?: return@withContext false
         val physicalNet = findUnderlyingPhysicalNetwork(cm)
 
-        val anyReachable = AtomicBoolean(false)
-        coroutineScope {
-            val jobs = directConnectivityProbes.map { (host, port) ->
-                async(Dispatchers.IO) {
-                    if (anyReachable.get()) return@async true
-                    val reachable = runCatching {
-                        val socket = physicalNet?.socketFactory?.createSocket() ?: Socket()
-                        socket.use { s ->
-                            s.connect(InetSocketAddress(host, port), 1400)
-                            true
-                        }
-                    }.getOrDefault(false)
-                    if (reachable) {
-                        anyReachable.set(true)
-                    }
-                    reachable
-                }
-            }
-            withTimeoutOrNull(1600L) {
-                jobs.awaitAll()
-            }
+        var reachable = probeEndpointsParallel(
+            endpoints = directConnectivityProbes,
+            physicalNet = physicalNet,
+            connectTimeoutMs = 2800,
+            overallTimeoutMs = 3400L
+        )
+
+        // If bound physicalNet handle was stale during Wi-Fi <-> cellular handoff, verify via default socket
+        // (safe because RuFlowVpnService excludes our own packageName from the VPN TUN).
+        if (!reachable && physicalNet != null) {
+            reachable = probeEndpointsParallel(
+                endpoints = listOf("77.88.55.242" to 443, "ya.ru" to 443, "8.8.8.8" to 443, "1.1.1.1" to 443),
+                physicalNet = null,
+                connectTimeoutMs = 2200,
+                overallTimeoutMs = 2600L
+            )
         }
 
-        // If bound physicalNet handle was stale during Wi-Fi <-> cellular handoff, verify once via default
-        // socket (safe because RuFlowVpnService excludes our own packageName from the VPN TUN).
-        if (!anyReachable.get() && physicalNet != null) {
-            coroutineScope {
-                val fallbackProbes = listOf("77.88.8.8" to 53, "1.1.1.1" to 443)
-                val fallbackJobs = fallbackProbes.map { (host, port) ->
-                    async(Dispatchers.IO) {
-                        if (anyReachable.get()) return@async true
-                        val reachable = runCatching {
-                            Socket().use { s ->
-                                s.connect(InetSocketAddress(host, port), 1200)
-                                true
-                            }
-                        }.getOrDefault(false)
-                        if (reachable) {
-                            anyReachable.set(true)
-                        }
-                        reachable
-                    }
-                }
-                withTimeoutOrNull(1400L) {
-                    fallbackJobs.awaitAll()
-                }
-            }
+        // Final fallback for strict IPv6-only/NAT64 or HTTP-proxied carriers when Android already sees a physical network
+        if (!reachable) {
+            reachable = probeDirectHttpsFallback(physicalNet)
         }
 
-        if (anyReachable.get()) {
+        if (reachable) {
             lastVerifiedOnlineAtMs = System.currentTimeMillis()
             true
         } else {
@@ -220,6 +200,56 @@ object ServerPinger {
             false
         }
     }
+
+    private suspend fun probeEndpointsParallel(
+        endpoints: List<Pair<String, Int>>,
+        physicalNet: Network?,
+        connectTimeoutMs: Int,
+        overallTimeoutMs: Long
+    ): Boolean = coroutineScope {
+        val result = CompletableDeferred<Boolean>()
+        val remaining = AtomicInteger(endpoints.size)
+        val jobs = endpoints.map { (host, port) ->
+            launch(Dispatchers.IO) {
+                val ok = runCatching {
+                    val addr = if (physicalNet != null) {
+                        physicalNet.getByName(host)
+                    } else {
+                        InetAddress.getByName(host)
+                    }
+                    val socket = physicalNet?.socketFactory?.createSocket() ?: Socket()
+                    socket.use { s ->
+                        s.connect(InetSocketAddress(addr, port), connectTimeoutMs)
+                        true
+                    }
+                }.getOrDefault(false)
+                if (ok) {
+                    result.complete(true)
+                } else if (remaining.decrementAndGet() == 0) {
+                    result.complete(false)
+                }
+            }
+        }
+        val reached = withTimeoutOrNull(overallTimeoutMs) { result.await() } ?: false
+        jobs.forEach { it.cancel() }
+        reached
+    }
+
+    private suspend fun probeDirectHttpsFallback(physicalNet: Network?): Boolean = withTimeoutOrNull(2800L) {
+        runCatching {
+            val url = URL("https://ya.ru/generate_204")
+            val conn = (physicalNet?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+            conn.connectTimeout = 2200
+            conn.readTimeout = 2200
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "HEAD"
+            try {
+                conn.responseCode in 100..599
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    } ?: false
 
     /**
      * Fast TCP SYN-ACK pre-filter with per-batch DNS caching.
