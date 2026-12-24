@@ -839,4 +839,18 @@ test('zipBuilder & Android 16 repo: creates valid ZIP archive and verifies real 
   assert.match(mainScreenContent, /contentDescription = "Пинг подписки"/);
   assert.match(mainScreenContent, /contentDescription = "Пинг группы"/);
   assert.match(mainScreenContent, /isPingingGroup = isPinging && pingingGroupId == group\.id/);
+
+  // 17. Xray-core v26.12.22 flat outbound settings (legacy settings.vnext / settings.servers removed)
+  const outboundBuildersBlock = xrayConfigContent.slice(
+    xrayConfigContent.indexOf('private fun buildTgWsOutbound('),
+    xrayConfigContent.indexOf('private fun buildHysteria2Outbound(')
+  );
+  assert.doesNotMatch(outboundBuildersBlock, /"vnext"/);
+  assert.doesNotMatch(outboundBuildersBlock, /"servers"/);
+  assert.doesNotMatch(outboundBuildersBlock, /"users"/);
+  assert.match(outboundBuildersBlock, /put\("address", server\.host\)/);
+  assert.match(outboundBuildersBlock, /put\("port", server\.port\)/);
+  assert.match(outboundBuildersBlock, /put\("encryption"/);
+  assert.match(outboundBuildersBlock, /put\("method", method\)/);
+  assert.match(outboundBuildersBlock, /put\("password", password\)/);
 });

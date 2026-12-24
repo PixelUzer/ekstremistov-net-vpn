@@ -405,15 +405,10 @@ object XrayConfigBuilder {
             put("protocol", "socks")
             put(
                 "settings",
-                JSONObject().put(
-                    "servers",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("address", server.host.ifBlank { "127.0.0.1" })
-                            put("port", if (server.port in 1..65535) server.port else 10901)
-                        }
-                    )
-                )
+                JSONObject().apply {
+                    put("address", server.host.ifBlank { "127.0.0.1" })
+                    put("port", if (server.port in 1..65535) server.port else 10901)
+                }
             )
         }
     }
@@ -431,15 +426,10 @@ object XrayConfigBuilder {
                 put("protocol", "socks")
                 put(
                     "settings",
-                    JSONObject().put(
-                        "servers",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("address", server.host.ifBlank { "127.0.0.1" })
-                                put("port", if (server.port in 1..65535) server.port else 10899)
-                            }
-                        )
-                    )
+                    JSONObject().apply {
+                        put("address", server.host.ifBlank { "127.0.0.1" })
+                        put("port", if (server.port in 1..65535) server.port else 10899)
+                    }
                 )
             }
         } else {
@@ -475,30 +465,21 @@ object XrayConfigBuilder {
 
     private fun buildVlessOutbound(server: VpnServer): JSONObject {
         val (userId, query) = extractUserInfoAndQuery(server.rawUri)
-
-        val userObj = JSONObject().apply {
-            put("id", userId.ifEmpty { "00000000-0000-0000-0000-000000000000" })
-            put("encryption", query["encryption"]?.ifBlank { "none" } ?: "none")
-            val flow = query["flow"]?.trim().orEmpty()
-            if (flow.isNotEmpty()) put("flow", flow)
-            put("level", 8)
-        }
+        val flow = query["flow"]?.trim().orEmpty()
 
         return JSONObject().apply {
             put("tag", "proxy")
             put("protocol", "vless")
             put(
                 "settings",
-                JSONObject().put(
-                    "vnext",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("address", server.host)
-                            put("port", server.port)
-                            put("users", JSONArray().put(userObj))
-                        }
-                    )
-                )
+                JSONObject().apply {
+                    put("address", server.host)
+                    put("port", server.port)
+                    put("id", userId.ifEmpty { "00000000-0000-0000-0000-000000000000" })
+                    put("encryption", query["encryption"]?.ifBlank { "none" } ?: "none")
+                    if (flow.isNotEmpty()) put("flow", flow)
+                    put("level", 8)
+                }
             )
             put("streamSettings", buildStreamSettings(query, server.host))
         }
@@ -515,26 +496,13 @@ object XrayConfigBuilder {
                 put("protocol", "vmess")
                 put(
                     "settings",
-                    JSONObject().put(
-                        "vnext",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("address", server.host)
-                                put("port", server.port)
-                                put(
-                                    "users",
-                                    JSONArray().put(
-                                        JSONObject().apply {
-                                            put("id", userId)
-                                            put("alterId", 0)
-                                            put("security", query["encryption"]?.ifBlank { "auto" } ?: "auto")
-                                            put("level", 8)
-                                        }
-                                    )
-                                )
-                            }
-                        )
-                    )
+                    JSONObject().apply {
+                        put("address", server.host)
+                        put("port", server.port)
+                        put("id", userId)
+                        put("security", query["encryption"]?.ifBlank { "auto" } ?: "auto")
+                        put("level", 8)
+                    }
                 )
                 put("streamSettings", buildStreamSettings(query, server.host))
             }
@@ -557,26 +525,13 @@ object XrayConfigBuilder {
             put("protocol", "vmess")
             put(
                 "settings",
-                JSONObject().put(
-                    "vnext",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("address", obj.optString("add", server.host).ifBlank { server.host })
-                            put("port", obj.optInt("port", server.port))
-                            put(
-                                "users",
-                                JSONArray().put(
-                                    JSONObject().apply {
-                                        put("id", obj.optString("id", ""))
-                                        put("alterId", obj.optInt("aid", 0))
-                                        put("security", obj.optString("scy", "auto").ifBlank { "auto" })
-                                        put("level", 8)
-                                    }
-                                )
-                            )
-                        }
-                    )
-                )
+                JSONObject().apply {
+                    put("address", obj.optString("add", server.host).ifBlank { server.host })
+                    put("port", obj.optInt("port", server.port))
+                    put("id", obj.optString("id", ""))
+                    put("security", obj.optString("scy", "auto").ifBlank { "auto" })
+                    put("level", 8)
+                }
             )
             put("streamSettings", buildStreamSettings(query, server.host))
         }
@@ -593,17 +548,12 @@ object XrayConfigBuilder {
             put("protocol", "trojan")
             put(
                 "settings",
-                JSONObject().put(
-                    "servers",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("address", server.host)
-                            put("port", server.port)
-                            put("password", password)
-                            put("level", 8)
-                        }
-                    )
-                )
+                JSONObject().apply {
+                    put("address", server.host)
+                    put("port", server.port)
+                    put("password", password)
+                    put("level", 8)
+                }
             )
             put("streamSettings", buildStreamSettings(query, server.host))
         }
@@ -628,18 +578,13 @@ object XrayConfigBuilder {
             put("protocol", "shadowsocks")
             put(
                 "settings",
-                JSONObject().put(
-                    "servers",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("address", server.host)
-                            put("port", server.port)
-                            put("method", method)
-                            put("password", password)
-                            put("level", 8)
-                        }
-                    )
-                )
+                JSONObject().apply {
+                    put("address", server.host)
+                    put("port", server.port)
+                    put("method", method)
+                    put("password", password)
+                    put("level", 8)
+                }
             )
         }
     }
