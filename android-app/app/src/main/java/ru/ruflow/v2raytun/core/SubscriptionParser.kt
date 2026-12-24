@@ -657,6 +657,10 @@ object SubscriptionParser {
                 put("tgWsCustomCfDomain", settings.tgWsCustomCfDomain)
                 put("freeExperimentalServersEnabled", settings.freeExperimentalServersEnabled)
                 put("emergencyFallbackPriority", settings.emergencyFallbackPriority.name)
+                put("tgOnlyServerEnabled", settings.tgOnlyServerEnabled)
+                put("tgOnlyAutoFallback", settings.tgOnlyAutoFallback)
+                put("tgOnlyAutoReturnEnabled", settings.tgOnlyAutoReturnEnabled)
+                put("tgOnlyAutoReturnIntervalMinutes", settings.tgOnlyAutoReturnIntervalMinutes.coerceIn(1, 60))
             }
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -705,7 +709,11 @@ object SubscriptionParser {
                 tgWsProxyEnabled = obj.optBoolean("tgWsProxyEnabled", false),
                 tgWsCustomCfDomain = obj.optString("tgWsCustomCfDomain", "").trim(),
                 freeExperimentalServersEnabled = obj.optBoolean("freeExperimentalServersEnabled", false),
-                emergencyFallbackPriority = priority
+                emergencyFallbackPriority = priority,
+                tgOnlyServerEnabled = obj.optBoolean("tgOnlyServerEnabled", false),
+                tgOnlyAutoFallback = obj.optBoolean("tgOnlyAutoFallback", false),
+                tgOnlyAutoReturnEnabled = obj.optBoolean("tgOnlyAutoReturnEnabled", false),
+                tgOnlyAutoReturnIntervalMinutes = obj.optInt("tgOnlyAutoReturnIntervalMinutes", 5).coerceIn(1, 60)
             )
         }.getOrDefault(WatchdogSettings())
     }

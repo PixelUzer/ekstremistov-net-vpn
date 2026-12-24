@@ -738,11 +738,14 @@ test('zipBuilder & Android 16 repo: creates valid ZIP archive and verifies real 
   assert.match(pingerContent, /ExperimentalFreeServers\.MAX_PING_MS/);
   assert.match(freeServersContent, /происхождение и надёжность/);
   assert.match(freeServersContent, /гарантий безопасности/);
-  assert.match(freeServersContent, /690f5e94-88b1-40fa-9171-3bd248ef9c26/);
-  assert.match(freeServersContent, /2fad99a0-c3bf-4c27-834c-784991bd0ff2/);
-  assert.match(freeServersContent, /0xJ5rAQVkpnQxcwec26DWh/);
-  assert.match(freeServersContent, /4bc774b9-d313-4db1-badf-8c11fca077ac/);
-  assert.match(freeServersContent, /fe46a700-2331-4940-9b05-21c9d5ae87b1/);
+  assert.match(freeServersContent, /ad9b92x\.pl4\.fernpath\.top/);
+  assert.match(freeServersContent, /74ec5bt\.fi12\.velloran\.shop/);
+  assert.match(freeServersContent, /guanwang\.awsno\.com|Z3VhbndhbmcuYXdzbm8uY29t|eyJhZGQiOiJndWFud2FuZy5hd3Nuby5jb20i/);
+  assert.match(freeServersContent, /sync\.2ml\.bid/);
+  assert.match(freeServersContent, /c624e4g\.de22\.hopnode\.icu/);
+  assert.match(freeServersContent, /33999at\.de22\.hopnode\.icu/);
+  assert.match(freeServersContent, /3642abt\.pl4\.fernpath\.top/);
+  assert.doesNotMatch(freeServersContent, /78\.159\.250\.199/);
 
   assert.match(modelsContent, /val freeExperimentalServersEnabled: Boolean = false/);
   assert.match(subParserContent, /freeExperimentalServersEnabled/);
@@ -781,4 +784,59 @@ test('zipBuilder & Android 16 repo: creates valid ZIP archive and verifies real 
   assert.match(pingerContent, /probeEndpointsParallel/);
   assert.match(pingerContent, /probeDirectHttpsFallback/);
   assert.match(pingerContent, /77\.88\.55\.242/);
+
+  // 15. Dedicated non-experimental TgOnly server, Quick Settings long-press redirect & cutoff notification cleanup
+  const tgOnlyPath = path.join(root, 'android-app/app/src/main/java/ru/ruflow/v2raytun/core/TelegramOnlyServer.kt');
+  assert.ok(fs.existsSync(tgOnlyPath), `Missing TelegramOnlyServer.kt: ${tgOnlyPath}`);
+  const tgOnlyContent = fs.readFileSync(tgOnlyPath, 'utf8');
+  assert.match(tgOnlyContent, /SERVER_ID = "builtin-tg-only-lte"/);
+  assert.match(tgOnlyContent, /4054fdc2-ee80-4419-8a8e-d937df4719e2/);
+  assert.match(tgOnlyContent, /только для доступа в Telegram/);
+
+  assert.match(manifestContent, /android\.service\.quicksettings\.action\.QS_TILE_PREFERENCES/);
+
+  assert.match(modelsContent, /val tgOnlyServerEnabled: Boolean = false/);
+  assert.match(modelsContent, /val tgOnlyAutoFallback: Boolean = false/);
+  assert.match(modelsContent, /val tgOnlyAutoReturnEnabled: Boolean = false/);
+  assert.match(modelsContent, /val tgOnlyAutoReturnIntervalMinutes: Int = 5/);
+
+  assert.match(subParserContent, /tgOnlyServerEnabled/);
+  assert.match(subParserContent, /tgOnlyAutoFallback/);
+  assert.match(subParserContent, /tgOnlyAutoReturnEnabled/);
+  assert.match(subParserContent, /tgOnlyAutoReturnIntervalMinutes/);
+
+  assert.match(xrayConfigContent, /TelegramOnlyServer\.isTgOnlyServer/);
+  assert.match(xrayConfigContent, /isTelegramOnlyRouting/);
+
+  assert.match(vpnServiceContent, /fun cancelCutoffNotification/);
+  assert.match(vpnServiceContent, /NOTIF_CUTOFF_ID/);
+  assert.match(vpnServiceContent, /fun isSpecialPinnedServer/);
+  assert.match(vpnServiceContent, /tryReturnToRegularServer/);
+  assert.match(vpnServiceContent, /settings\.tgOnlyServerEnabled/);
+
+  assert.match(mainScreenContent, /tg_only_bypass_card/);
+  assert.match(mainScreenContent, /TelegramOnlyServer\.NOTICE_TEXT/);
+  assert.match(mainScreenContent, /tgOnlyAutoFallback/);
+  assert.match(mainScreenContent, /tgOnlyAutoReturnEnabled/);
+  assert.match(mainScreenContent, /tgOnlyAutoReturnIntervalMinutes/);
+
+  const exportGroupBlock = viewModelContent.slice(
+    viewModelContent.indexOf('fun exportGroupConfigsToClipboard('),
+    viewModelContent.indexOf('fun exportGroupConfigsToDownloadsTxt(')
+  );
+  assert.match(exportGroupBlock, /isSpecialPinnedServer/);
+
+  // 16. Per-group / per-subscription ping honoring configured pingMaxResponseMs timeout
+  assert.match(viewModelContent, /val pingingGroupId: StateFlow<String\?>/);
+  assert.match(viewModelContent, /fun pingGroupServers\(groupId: String\)/);
+  const pingGroupBlock = viewModelContent.slice(
+    viewModelContent.indexOf('fun pingGroupServers('),
+    viewModelContent.indexOf('fun importFromUrlOrText(')
+  );
+  assert.match(pingGroupBlock, /_watchdogSettings\.value\.pingMaxResponseMs/);
+  assert.match(pingGroupBlock, /maxResponseMs = settingsLimitMs/);
+  assert.match(mainScreenContent, /onPingGroup = \{ groupId -> viewModel\.pingGroupServers\(groupId\) \}/);
+  assert.match(mainScreenContent, /contentDescription = "Пинг подписки"/);
+  assert.match(mainScreenContent, /contentDescription = "Пинг группы"/);
+  assert.match(mainScreenContent, /isPingingGroup = isPinging && pingingGroupId == group\.id/);
 });

@@ -30,6 +30,7 @@ import ru.ruflow.v2raytun.core.ExperimentalFreeServers
 import ru.ruflow.v2raytun.core.RuBypassEngine
 import ru.ruflow.v2raytun.core.ServerPinger
 import ru.ruflow.v2raytun.core.SubscriptionParser
+import ru.ruflow.v2raytun.core.TelegramOnlyServer
 import ru.ruflow.v2raytun.model.AppUpdateState
 import ru.ruflow.v2raytun.model.ConfigGroup
 import ru.ruflow.v2raytun.model.ConnectionState
@@ -107,6 +108,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isPinging = MutableStateFlow(false)
     val isPinging: StateFlow<Boolean> = _isPinging.asStateFlow()
 
+    private val _pingingGroupId = MutableStateFlow<String?>(null)
+    val pingingGroupId: StateFlow<String?> = _pingingGroupId.asStateFlow()
+
     private val _pingingServerId = MutableStateFlow<String?>(null)
     val pingingServerId: StateFlow<String?> = _pingingServerId.asStateFlow()
 
@@ -135,7 +139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         DiagnosticLogger.init(application)
         val savedRegular = SubscriptionParser.loadServers(application)
-            .filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+            .filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
         val savedGroups = SubscriptionParser.loadGroups(application)
         val ensuredGroups = SubscriptionParser.ensureGroupsForServers(savedGroups, savedRegular)
         val (syncedGroups, syncedRegular) = applyExperimentalFreeServers(
@@ -188,9 +192,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ): List<VpnServer> {
         val pinnedEmergency = VpnRuntimeState.buildPinnedEmergencyServers(settings, list)
         val regular = list.filterNot {
-            VpnRuntimeState.isEmergencyProtocol(it.protocol) ||
+            VpnRuntimeState.isSpecialPinnedServer(it) ||
                 it.id == ByeDpiCoreBridge.BYEDPI_SERVER_ID ||
-                it.id == TgWsProxyBridge.TG_WS_SERVER_ID
+                it.id == TgWsProxyBridge.TG_WS_SERVER_ID ||
+                TelegramOnlyServer.isTgOnlyServerId(it.id)
         }
         return pinnedEmergency + regular
     }
@@ -280,7 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportAllConfigsToClipboard(): Int {
         val uris = _servers.value
-            .filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+            .filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
             .map { SubscriptionParser.normalizeRawUri(it.rawUri) }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -370,7 +375,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun exportAllConfigsToDownloadsTxt(onResult: (Boolean, String) -> Unit) {
         val uris = _servers.value
-            .filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+            .filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
             .map { SubscriptionParser.normalizeRawUri(it.rawUri) }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -384,7 +389,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportGroupConfigsToClipboard(groupId: String): Int {
         val uris = _servers.value
-            .filter { !VpnRuntimeState.isEmergencyProtocol(it.protocol) && it.groupId == groupId }
+            .filter { !VpnRuntimeState.isSpecialPinnedServer(it) && it.groupId == groupId }
             .map { SubscriptionParser.normalizeRawUri(it.rawUri) }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -403,7 +408,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportGroupConfigsToDownloadsTxt(groupId: String, onResult: (Boolean, String) -> Unit) {
         val group = _configGroups.value.firstOrNull { it.id == groupId }
         val uris = _servers.value
-            .filter { !VpnRuntimeState.isEmergencyProtocol(it.protocol) && it.groupId == groupId }
+            .filter { !VpnRuntimeState.isSpecialPinnedServer(it) && it.groupId == groupId }
             .map { SubscriptionParser.normalizeRawUri(it.rawUri) }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -453,7 +458,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteAllConfigs() {
         val active = VpnRuntimeState.activeServer.value
-        val activeIsRegular = active != null && !VpnRuntimeState.isEmergencyProtocol(active.protocol)
+        val activeIsRegular = active != null && !VpnRuntimeState.isSpecialPinnedServer(active)
         if (activeIsRegular && (connectionState.value == ConnectionState.CONNECTED ||
                 connectionState.value == ConnectionState.CONNECTING ||
                 connectionState.value == ConnectionState.SWITCHING)
@@ -484,7 +489,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val targetGroup = _configGroups.value.firstOrNull { it.id == groupId }
         val active = VpnRuntimeState.activeServer.value
         val activeInGroup = active != null &&
-            !VpnRuntimeState.isEmergencyProtocol(active.protocol) &&
+            !VpnRuntimeState.isSpecialPinnedServer(active) &&
             active.groupId == groupId
         if (activeInGroup && (connectionState.value == ConnectionState.CONNECTED ||
                 connectionState.value == ConnectionState.CONNECTING ||
@@ -500,7 +505,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val updatedGroups = _configGroups.value.filterNot { it.id == groupId }
         val remainingRegular = _servers.value.filter {
-            !VpnRuntimeState.isEmergencyProtocol(it.protocol) && it.groupId != groupId
+            !VpnRuntimeState.isSpecialPinnedServer(it) && it.groupId != groupId
         }
         val updatedServers = applyByeDpiPinning(remainingRegular, _watchdogSettings.value)
         _configGroups.value = updatedGroups
@@ -595,7 +600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Reconcile without duplicates: preserve server IDs and ping metrics for unchanged endpoints
                 val oldByUri = _servers.value
-                    .filter { !VpnRuntimeState.isEmergencyProtocol(it.protocol) && it.groupId == group.id }
+                    .filter { !VpnRuntimeState.isSpecialPinnedServer(it) && it.groupId == group.id }
                     .associateBy { SubscriptionParser.canonicalEndpointKey(it.rawUri) }
 
                 val reconciled = parsedFresh.map { fresh ->
@@ -615,7 +620,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Replace ONLY servers belonging to this subscription group (no duplicate accumulation!)
                 val otherRegular = _servers.value.filter {
-                    !VpnRuntimeState.isEmergencyProtocol(it.protocol) && it.groupId != group.id
+                    !VpnRuntimeState.isSpecialPinnedServer(it) && it.groupId != group.id
                 }
                 val mergedServers = applyByeDpiPinning(reconciled + otherRegular, _watchdogSettings.value)
                 val updatedGroups = _configGroups.value.map { if (it.id == group.id) updatedGroup else it }
@@ -740,7 +745,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .removePrefix("http://")
                 .removePrefix("wss://")
                 .substringBefore("/")
-                .trim('.')
+                .trim('.'),
+            tgOnlyAutoReturnIntervalMinutes = settings.tgOnlyAutoReturnIntervalMinutes.coerceIn(1, 60)
         )
         val wasByeDpiActive = prev.experimentalFeaturesEnabled && prev.byeDpiEmergencyEnabled
         val isByeDpiActive = sanitized.experimentalFeaturesEnabled && sanitized.byeDpiEmergencyEnabled
@@ -748,11 +754,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val isTgWsActive = sanitized.experimentalFeaturesEnabled && sanitized.tgWsProxyEnabled
         val wasFreeServersActive = prev.experimentalFeaturesEnabled && prev.freeExperimentalServersEnabled
         val isFreeServersActive = sanitized.experimentalFeaturesEnabled && sanitized.freeExperimentalServersEnabled
+        val wasTgOnlyActive = prev.tgOnlyServerEnabled
+        val isTgOnlyActive = sanitized.tgOnlyServerEnabled
 
         _watchdogSettings.value = sanitized
         SubscriptionParser.saveWatchdogSettings(getApplication(), sanitized)
 
-        val currentRegular = _servers.value.filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+        val currentRegular = _servers.value.filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
         val (syncedGroups, syncedRegular) = applyExperimentalFreeServers(
             groups = _configGroups.value,
             regularServers = currentRegular,
@@ -774,10 +782,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+        if (wasTgOnlyActive != isTgOnlyActive) {
+            SubscriptionParser.saveServers(getApplication(), pinnedServers)
+            DiagnosticLogger.info(
+                LogCategory.VPN,
+                if (isTgOnlyActive) {
+                    "Включён встроенный сервер только для Telegram (LTE/5G TgOnly)"
+                } else {
+                    "Встроенный сервер только для Telegram (LTE/5G TgOnly) отключён"
+                }
+            )
+        }
 
         val currentActive = VpnRuntimeState.activeServer.value
         val activeDisabled = (currentActive?.protocol == VpnProtocol.BYEDPI && !isByeDpiActive) ||
             (currentActive?.protocol == VpnProtocol.TG_WS_PROXY && !isTgWsActive) ||
+            (TelegramOnlyServer.isTgOnlyServer(currentActive) && !isTgOnlyActive) ||
             (currentActive?.groupId == ExperimentalFreeServers.FREE_GROUP_ID && !isFreeServersActive)
 
         if (activeDisabled) {
@@ -884,7 +904,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteServer(serverId: String) {
-        if (serverId == ByeDpiCoreBridge.BYEDPI_SERVER_ID || serverId == TgWsProxyBridge.TG_WS_SERVER_ID) return
+        if (serverId == ByeDpiCoreBridge.BYEDPI_SERVER_ID ||
+            serverId == TgWsProxyBridge.TG_WS_SERVER_ID ||
+            TelegramOnlyServer.isTgOnlyServerId(serverId)
+        ) return
         val removedServer = _servers.value.firstOrNull { it.id == serverId }
         val updated = applyByeDpiPinning(_servers.value.filterNot { it.id == serverId })
         _servers.value = updated
@@ -961,6 +984,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pingJob?.cancel()
         pingJob = null
         _isPinging.value = false
+        _pingingGroupId.value = null
         _pingSummary.value = "Проверка серверов остановлена"
         DiagnosticLogger.info(LogCategory.PING, "Пинг серверов остановлен пользователем")
     }
@@ -985,6 +1009,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 context = ctx,
                 server = server,
                 maxResponseMs = fixedSingleLimitMs,
+                testUrl = if (TelegramOnlyServer.isTgOnlyServer(server)) {
+                    "https://api.telegram.org"
+                } else {
+                    "http://cp.cloudflare.com/generate_204"
+                },
                 skipConnectivityProbe = true,
                 verifyThroughXray = true,
                 allowExtendedSingleServerLimit = true
@@ -1014,24 +1043,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (_servers.value.isEmpty()) return
 
-        val regularSnapshot = _servers.value.filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+        val regularSnapshot = _servers.value.filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
         if (regularSnapshot.isEmpty()) {
             _pingSummary.value = "Нет обычных VPN-серверов для пинга (экстренные режимы проверяются при подключении)"
             return
         }
 
         val ctx = getApplication<Application>()
-        val limitMs = _watchdogSettings.value.pingMaxResponseMs.coerceIn(30, 1500)
+        val limitMs = _watchdogSettings.value.pingMaxResponseMs.coerceIn(
+            ServerPinger.MIN_PING_MAX_MS,
+            ServerPinger.MAX_PING_MAX_MS
+        )
 
-        pingJob = viewModelScope.launch {
+        lateinit var launchedJob: Job
+        launchedJob = viewModelScope.launch {
             _isPinging.value = true
+            _pingingGroupId.value = null
             _pingSummary.value = "Проверяю наличие интернета..."
             if (!ServerPinger.hasRealInternetConnectivity(ctx, forceFresh = true)) {
                 val offlineMsg = "Нет рабочего подключения к интернету — пинг серверов отменён"
                 _pingSummary.value = offlineMsg
                 DiagnosticLogger.warn(LogCategory.PING, offlineMsg)
-                _isPinging.value = false
-                pingJob = null
+                if (pingJob === launchedJob) {
+                    _isPinging.value = false
+                    _pingingGroupId.value = null
+                    pingJob = null
+                }
                 return@launch
             }
 
@@ -1075,12 +1112,130 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     VpnRuntimeState.setActiveServer(healthy.first())
                 }
             } catch (_: CancellationException) {
-                // Handled by cancelPing()
+                // Handled by cancelPing() or replacement ping
             } finally {
-                _isPinging.value = false
-                pingJob = null
+                if (pingJob === launchedJob) {
+                    _isPinging.value = false
+                    _pingingGroupId.value = null
+                    pingJob = null
+                }
             }
         }
+        pingJob = launchedJob
+    }
+
+    fun pingGroupServers(groupId: String) {
+        if (_isPinging.value && _pingingGroupId.value == groupId) {
+            cancelPing()
+            return
+        }
+        if (_isPinging.value) {
+            pingJob?.cancel()
+            pingJob = null
+            _isPinging.value = false
+            _pingingGroupId.value = null
+        }
+
+        val group = _configGroups.value.firstOrNull { it.id == groupId }
+        val groupLabel = group?.profileTitle?.takeIf { it.isNotBlank() } ?: group?.name ?: "Группа"
+        val groupSnapshot = _servers.value.filter {
+            it.groupId == groupId && !VpnRuntimeState.isSpecialPinnedServer(it)
+        }
+        if (groupSnapshot.isEmpty()) {
+            _pingSummary.value = "В группе «$groupLabel» нет серверов для пинга"
+            return
+        }
+
+        val ctx = getApplication<Application>()
+        val settingsLimitMs = _watchdogSettings.value.pingMaxResponseMs.coerceIn(
+            ServerPinger.MIN_PING_MAX_MS,
+            ServerPinger.MAX_PING_MAX_MS
+        )
+        val displayLimitMs = if (groupId == ExperimentalFreeServers.FREE_GROUP_ID) {
+            ExperimentalFreeServers.MAX_PING_MS
+        } else {
+            settingsLimitMs
+        }
+
+        lateinit var launchedJob: Job
+        launchedJob = viewModelScope.launch {
+            _isPinging.value = true
+            _pingingGroupId.value = groupId
+            _pingSummary.value = "«$groupLabel»: проверяю наличие интернета..."
+            if (!ServerPinger.hasRealInternetConnectivity(ctx, forceFresh = true)) {
+                val offlineMsg = "Нет рабочего подключения к интернету — пинг группы «$groupLabel» отменён"
+                _pingSummary.value = offlineMsg
+                DiagnosticLogger.warn(LogCategory.PING, offlineMsg)
+                if (pingJob === launchedJob) {
+                    _isPinging.value = false
+                    _pingingGroupId.value = null
+                    pingJob = null
+                }
+                return@launch
+            }
+
+            _pingSummary.value = "«$groupLabel» (≤ $displayLimitMs мс): 0 из ${groupSnapshot.size}..."
+            DiagnosticLogger.info(
+                LogCategory.PING,
+                "Старт Xray-пинга группы «$groupLabel»: ${groupSnapshot.size} серв. (порог ≤ $displayLimitMs мс)"
+            )
+            try {
+                val testedGroup = ServerPinger.pingAllServersReal(
+                    context = ctx,
+                    servers = groupSnapshot,
+                    maxResponseMs = settingsLimitMs,
+                    maxConcurrency = 14,
+                    onProgress = { checked, total, healthy ->
+                        _pingSummary.value = "«$groupLabel»: проверено $checked из $total · рабочих (≤ $displayLimitMs мс): $healthy"
+                    }
+                ).sortedWith(
+                    compareBy<VpnServer> { it.status == ServerStatus.FAILED }
+                        .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                )
+
+                val testedById = testedGroup.associateBy { it.id }
+                val remainingQueue = ArrayDeque(testedGroup)
+                val mergedRegular = _servers.value
+                    .filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
+                    .map { existing ->
+                        if (existing.id in testedById && remainingQueue.isNotEmpty()) {
+                            remainingQueue.removeFirst()
+                        } else {
+                            existing
+                        }
+                    }
+                val finalList = applyByeDpiPinning(mergedRegular)
+                _servers.value = finalList
+                VpnRuntimeState.serverPool = finalList
+                SubscriptionParser.saveServers(ctx, finalList)
+
+                val healthy = testedGroup.filter { it.status == ServerStatus.HEALTHY }
+                val best = healthy.firstOrNull()?.latencyMs
+                val summary = if (healthy.isNotEmpty()) {
+                    "«$groupLabel»: рабочих ${healthy.size} из ${testedGroup.size} (≤ $displayLimitMs мс) · лучший ${best ?: "—"} мс"
+                } else {
+                    "«$groupLabel»: проверено ${testedGroup.size} · рабочих быстрее $displayLimitMs мс не найдено"
+                }
+                _pingSummary.value = summary
+                DiagnosticLogger.info(LogCategory.PING, summary)
+
+                val activeId = VpnRuntimeState.activeServer.value?.id
+                if (activeId != null && activeId in testedById) {
+                    testedById[activeId]?.let { VpnRuntimeState.setActiveServer(it) }
+                } else if (activeId == null && healthy.isNotEmpty()) {
+                    VpnRuntimeState.setActiveServer(healthy.first())
+                }
+            } catch (_: CancellationException) {
+                // Handled by cancelPing() or replacement ping
+            } finally {
+                if (pingJob === launchedJob) {
+                    _isPinging.value = false
+                    _pingingGroupId.value = null
+                    pingJob = null
+                }
+            }
+        }
+        pingJob = launchedJob
     }
 
     fun importFromUrlOrText(input: String, groupName: String, onDone: (String) -> Unit) {
@@ -1143,7 +1298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _importStatus.value = msg
                         DiagnosticLogger.warn(LogCategory.IMPORT, msg)
                     } else {
-                        val existingRegular = _servers.value.filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+                        val existingRegular = _servers.value.filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
                         val mergedServers = applyByeDpiPinning(parsed + existingRegular, _watchdogSettings.value)
                         val updatedGroups = listOf(newGroup) + _configGroups.value
                         _configGroups.value = updatedGroups
@@ -1186,7 +1341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _importStatus.value = msg
                     DiagnosticLogger.warn(LogCategory.IMPORT, msg)
                 } else {
-                    val existingRegular = _servers.value.filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+                    val existingRegular = _servers.value.filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
                     val existingUrisInGroup = existingRegular
                         .filter { it.groupId == targetGroup.id }
                         .map { SubscriptionParser.canonicalEndpointKey(it.rawUri) }

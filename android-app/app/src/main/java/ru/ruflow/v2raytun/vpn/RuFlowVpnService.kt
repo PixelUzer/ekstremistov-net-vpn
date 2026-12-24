@@ -41,6 +41,7 @@ import ru.ruflow.v2raytun.core.DiagnosticLogger
 import ru.ruflow.v2raytun.core.RuBypassEngine
 import ru.ruflow.v2raytun.core.ServerPinger
 import ru.ruflow.v2raytun.core.SubscriptionParser
+import ru.ruflow.v2raytun.core.TelegramOnlyServer
 import ru.ruflow.v2raytun.core.XrayConfigBuilder
 import ru.ruflow.v2raytun.model.ConnectionState
 import ru.ruflow.v2raytun.model.EmergencyFallbackPriority
@@ -95,6 +96,9 @@ object VpnRuntimeState {
     fun isEmergencyProtocol(protocol: VpnProtocol): Boolean =
         protocol == VpnProtocol.BYEDPI || protocol == VpnProtocol.TG_WS_PROXY
 
+    fun isSpecialPinnedServer(server: VpnServer): Boolean =
+        isEmergencyProtocol(server.protocol) || TelegramOnlyServer.isTgOnlyServer(server)
+
     /**
      * Checks Android `ConnectivityManager` to see if any active network currently carries
      * `TRANSPORT_VPN` (`10.16.0.2/30`). This guarantees Quick Settings Tiles NEVER show "OFF"
@@ -126,26 +130,37 @@ object VpnRuntimeState {
         settings: WatchdogSettings,
         existingList: List<VpnServer> = emptyList()
     ): List<VpnServer> {
-        if (!settings.experimentalFeaturesEnabled) return emptyList()
-        val existingByeDpi = existingList.firstOrNull {
-            it.protocol == VpnProtocol.BYEDPI || it.id == ByeDpiCoreBridge.BYEDPI_SERVER_ID
-        }
-        val existingTgWs = existingList.firstOrNull {
-            it.protocol == VpnProtocol.TG_WS_PROXY || it.id == TgWsProxyBridge.TG_WS_SERVER_ID
-        }
-        val byeDpi = if (settings.byeDpiEmergencyEnabled) {
-            ByeDpiCoreBridge.buildByeDpiServer(settings.byeDpiCmdArgs, existingByeDpi)
-        } else null
-        val tgWs = if (settings.tgWsProxyEnabled) {
-            TgWsProxyBridge.buildTgWsServer(settings.tgWsCustomCfDomain, existingTgWs)
-        } else null
+        val result = ArrayList<VpnServer>(3)
 
-        return when (settings.emergencyFallbackPriority) {
-            EmergencyFallbackPriority.TG_WS_FIRST, EmergencyFallbackPriority.TG_WS_ONLY ->
-                listOfNotNull(tgWs, byeDpi)
-            else ->
-                listOfNotNull(byeDpi, tgWs)
+        // Non-experimental dedicated Telegram-only LTE/5G server (independent of experimentalFeaturesEnabled)
+        if (settings.tgOnlyServerEnabled) {
+            val existingTgOnly = existingList.firstOrNull { TelegramOnlyServer.isTgOnlyServer(it) }
+            result.add(TelegramOnlyServer.buildServer(existingTgOnly))
         }
+
+        if (settings.experimentalFeaturesEnabled) {
+            val existingByeDpi = existingList.firstOrNull {
+                it.protocol == VpnProtocol.BYEDPI || it.id == ByeDpiCoreBridge.BYEDPI_SERVER_ID
+            }
+            val existingTgWs = existingList.firstOrNull {
+                it.protocol == VpnProtocol.TG_WS_PROXY || it.id == TgWsProxyBridge.TG_WS_SERVER_ID
+            }
+            val byeDpi = if (settings.byeDpiEmergencyEnabled) {
+                ByeDpiCoreBridge.buildByeDpiServer(settings.byeDpiCmdArgs, existingByeDpi)
+            } else null
+            val tgWs = if (settings.tgWsProxyEnabled) {
+                TgWsProxyBridge.buildTgWsServer(settings.tgWsCustomCfDomain, existingTgWs)
+            } else null
+
+            when (settings.emergencyFallbackPriority) {
+                EmergencyFallbackPriority.TG_WS_FIRST, EmergencyFallbackPriority.TG_WS_ONLY ->
+                    listOfNotNull(tgWs, byeDpi).forEach { result.add(it) }
+                else ->
+                    listOfNotNull(byeDpi, tgWs).forEach { result.add(it) }
+            }
+        }
+
+        return result
     }
 
     /**
@@ -199,7 +214,7 @@ object VpnRuntimeState {
 
         if (serverPool.isEmpty()) {
             val savedServers = SubscriptionParser.loadServers(context)
-                .filterNot { isEmergencyProtocol(it.protocol) }
+                .filterNot { isSpecialPinnedServer(it) }
             val pinnedEmergency = buildPinnedEmergencyServers(loadedSettings)
             val combined = pinnedEmergency + savedServers
             if (combined.isNotEmpty()) {
@@ -248,7 +263,7 @@ object VpnRuntimeState {
         deprioritizeRussia: Boolean = watchdogSettings.deprioritizeRussiaInFailover
     ): VpnServer? {
         if (servers.isEmpty()) return null
-        val regularServers = servers.filterNot { isEmergencyProtocol(it.protocol) }
+        val regularServers = servers.filterNot { isSpecialPinnedServer(it) }
         val basePool = if (regularServers.isNotEmpty()) regularServers else servers
         val nonFailed = basePool.filter { it.status != ServerStatus.FAILED }
         val pool = if (nonFailed.isNotEmpty()) nonFailed else basePool
@@ -265,6 +280,12 @@ object VpnRuntimeState {
     fun setConnectionState(state: ConnectionState, context: Context? = null) {
         _connectionState.value = state
         if (context != null) {
+            if (state != ConnectionState.FAILED_CUTOFF) {
+                runCatching {
+                    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    manager?.cancel(RuFlowVpnService.NOTIF_CUTOFF_ID)
+                }
+            }
             SubscriptionParser.savePersistedConnectionState(
                 context = context,
                 stateName = state.name,
@@ -343,7 +364,7 @@ class RuFlowVpnService : VpnService() {
         private const val CHANNEL_STATUS = "ruflow_vpn_status"
         private const val CHANNEL_ALERTS = "ruflow_watchdog_alerts"
         private const val NOTIF_STATUS_ID = 1001
-        private const val NOTIF_CUTOFF_ID = 1002
+        const val NOTIF_CUTOFF_ID = 1002
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -508,6 +529,7 @@ class RuFlowVpnService : VpnService() {
                 failoverJob?.cancel()
                 failoverJob = null
                 cancelAutoReconnectStandby()
+                cancelCutoffNotification()
                 VpnAutoReconnectScheduler.cancel(this)
                 stopVpnInternal("VPN отключён пользователем.", isOutageCutoff = false)
                 return START_NOT_STICKY
@@ -526,6 +548,7 @@ class RuFlowVpnService : VpnService() {
                 failoverJob?.cancel()
                 failoverJob = null
                 cancelAutoReconnectStandby()
+                cancelCutoffNotification()
                 VpnAutoReconnectScheduler.cancel(this)
                 pauseVpnForConfiguredDuration()
                 return START_STICKY
@@ -543,6 +566,7 @@ class RuFlowVpnService : VpnService() {
             ACTION_AUTO_RECONNECT -> {
                 cancelPauseTimer()
                 cancelAutoReconnectStandby()
+                cancelCutoffNotification()
                 bootStartJob?.cancel()
                 failoverJob?.cancel()
                 failoverJob = null
@@ -582,6 +606,7 @@ class RuFlowVpnService : VpnService() {
             else -> {
                 cancelPauseTimer()
                 cancelAutoReconnectStandby()
+                cancelCutoffNotification()
                 bootStartJob?.cancel()
                 failoverJob?.cancel()
                 failoverJob = null
@@ -786,6 +811,8 @@ class RuFlowVpnService : VpnService() {
             watchdogJob = null
             cancelPauseTimer()
             pausedServer = server
+            cancelCutoffNotification()
+            VpnRuntimeState.setCutoffMessage(null)
             VpnRuntimeState.setConnectionState(ConnectionState.CONNECTING, this)
             VpnRuntimeState.setActiveServer(server)
             SubscriptionParser.saveActiveServerId(this, server.id)
@@ -807,6 +834,7 @@ class RuFlowVpnService : VpnService() {
 
             val isByeDpi = server.protocol == VpnProtocol.BYEDPI
             val isTgWs = server.protocol == VpnProtocol.TG_WS_PROXY
+            val isTgOnlyVless = TelegramOnlyServer.isTgOnlyServer(server)
             val nativeByeDpiReady = if (isByeDpi) {
                 ByeDpiCoreBridge.start(VpnRuntimeState.watchdogSettings.byeDpiCmdArgs)
             } else {
@@ -900,6 +928,7 @@ class RuFlowVpnService : VpnService() {
             }
 
             VpnRuntimeState.setConnectionState(ConnectionState.CONNECTED, this)
+            cancelCutoffNotification()
             val modeDetails = when {
                 isByeDpi -> if (nativeByeDpiReady) {
                     "ByeDPI (ciadpi 127.0.0.1:${ByeDpiCoreBridge.BYEDPI_PORT})"
@@ -907,6 +936,7 @@ class RuFlowVpnService : VpnService() {
                     "ByeDPI TLS-fragment fallback"
                 }
                 isTgWs -> "TG WS Proxy (tg-ws-proxy-rs · 127.0.0.1:${TgWsProxyBridge.TG_WS_PORT})"
+                isTgOnlyVless -> "LTE/5G TgOnly (только Telegram)"
                 else -> server.protocol.label
             }
             VpnRuntimeState.addLog(
@@ -916,10 +946,10 @@ class RuFlowVpnService : VpnService() {
 
             updateStatusNotification(
                 title = "Экстремистов.net · ${server.name}",
-                text = if (isTgWs) {
-                    "Обход Telegram через WebSocket · остальные сайты напрямую"
-                } else {
-                    "В обходе $bypassedCount прил. · Watchdog активен"
+                text = when {
+                    isTgWs -> "Обход Telegram через WebSocket · остальные сайты напрямую"
+                    isTgOnlyVless -> "Только для Telegram · остальные сайты напрямую"
+                    else -> "В обходе $bypassedCount прил. · Watchdog активен"
                 }
             )
 
@@ -975,7 +1005,7 @@ class RuFlowVpnService : VpnService() {
         VpnRuntimeState.serverPool = nextPool
         if (persist) {
             runCatching {
-                val regular = nextPool.filterNot { VpnRuntimeState.isEmergencyProtocol(it.protocol) }
+                val regular = nextPool.filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
                 if (regular.isNotEmpty()) {
                     SubscriptionParser.saveServers(this, regular)
                 }
@@ -995,18 +1025,27 @@ class RuFlowVpnService : VpnService() {
     private fun startWatchdogLoop(server: VpnServer) {
         watchdogJob?.cancel()
         val settings = VpnRuntimeState.watchdogSettings
-        if (!settings.enabled) return
+        val needAutoReturn = TelegramOnlyServer.isTgOnlyServer(server) &&
+            settings.tgOnlyServerEnabled &&
+            settings.tgOnlyAutoReturnEnabled
+        if (!settings.enabled && !needAutoReturn) return
 
         watchdogJob = serviceScope.launch {
             var consecutiveFailures = 0
             var loggedOfflineWait = false
+            var lastAutoReturnCheckElapsedMs = SystemClock.elapsedRealtime()
             // Brief warm-up delay so Xray TUN + TLS/Reality/Hysteria2 handshake settles before first check
             delay(3500L)
 
             while (isActive) {
                 val liveSettings = VpnRuntimeState.watchdogSettings
-                if (!liveSettings.enabled) break
                 val active = VpnRuntimeState.activeServer.value ?: break
+                val isTgOnlyActive = TelegramOnlyServer.isTgOnlyServer(active)
+                val autoReturnActive = isTgOnlyActive &&
+                    liveSettings.tgOnlyServerEnabled &&
+                    liveSettings.tgOnlyAutoReturnEnabled
+                if (!liveSettings.enabled && !autoReturnActive) break
+
                 val failureThreshold = liveSettings.failureThreshold.coerceIn(1, 5)
                 val screenOn = isDeviceScreenInteractive()
 
@@ -1035,6 +1074,24 @@ class RuFlowVpnService : VpnService() {
                 VpnRuntimeState.setDeviceInternetOffline(false)
                 loggedOfflineWait = false
 
+                // Auto-return check while on built-in LTE/5G TgOnly server: periodically ping regular servers
+                // and switch back automatically as soon as any regular server responds within pingMaxResponseMs.
+                if (autoReturnActive) {
+                    val returnIntervalMs = liveSettings.tgOnlyAutoReturnIntervalMinutes.coerceIn(1, 60) * 60_000L
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    if (nowElapsed - lastAutoReturnCheckElapsedMs >= returnIntervalMs) {
+                        lastAutoReturnCheckElapsedMs = nowElapsed
+                        val returned = tryReturnToRegularServer(liveSettings)
+                        if (returned) return@launch
+                    }
+                }
+
+                if (!liveSettings.enabled) {
+                    val returnIntervalMs = liveSettings.tgOnlyAutoReturnIntervalMinutes.coerceIn(1, 60) * 60_000L
+                    sleepOrWakeWatchdog(returnIntervalMs.coerceAtMost(300_000L))
+                    continue
+                }
+
                 val ok: Boolean
                 val nextLatency: Int?
                 val tgOk: Boolean
@@ -1049,6 +1106,15 @@ class RuFlowVpnService : VpnService() {
                     nextLatency = wsRtt ?: active.latencyMs
                     tgOk = wsOk
                     ggOk = active.googleOk ?: true
+                } else if (isTgOnlyActive) {
+                    val targetProbe = ServerPinger.probeActiveTunnelTelegramAndGoogle(
+                        checkTelegram = true,
+                        checkGoogle = false
+                    )
+                    ok = targetProbe.telegramOk
+                    nextLatency = targetProbe.avgLatencyMs ?: active.latencyMs
+                    tgOk = targetProbe.telegramOk
+                    ggOk = true
                 } else {
                     val targetProbe = ServerPinger.probeActiveTunnelTelegramAndGoogle(
                         checkTelegram = liveSettings.checkTelegram,
@@ -1149,9 +1215,73 @@ class RuFlowVpnService : VpnService() {
                     powerSave -> 480
                     else -> (baseIntervalSec * 10).coerceIn(300, 480)
                 }
-                sleepOrWakeWatchdog(effectiveIntervalSec * 1000L)
+                val sleepMs = if (autoReturnActive) {
+                    val returnIntervalMs = liveSettings.tgOnlyAutoReturnIntervalMinutes.coerceIn(1, 60) * 60_000L
+                    minOf(effectiveIntervalSec * 1000L, returnIntervalMs)
+                } else {
+                    effectiveIntervalSec * 1000L
+                }
+                sleepOrWakeWatchdog(sleepMs)
             }
         }
+    }
+
+    private suspend fun tryReturnToRegularServer(settings: WatchdogSettings): Boolean {
+        val regularCandidates = VpnRuntimeState.serverPool
+            .filterNot { VpnRuntimeState.isSpecialPinnedServer(it) }
+        if (regularCandidates.isEmpty()) return false
+        if (!ServerPinger.hasRealInternetConnectivity(this, forceFresh = true)) return false
+
+        val deprioritizeRu = settings.deprioritizeRussiaInFailover
+        val pingLimitMs = settings.pingMaxResponseMs.coerceIn(
+            ServerPinger.MIN_PING_MAX_MS,
+            ServerPinger.MAX_PING_MAX_MS
+        )
+        val comparator = if (deprioritizeRu) {
+            compareBy<VpnServer> { RuBypassEngine.isRussiaServer(it) }
+                .thenBy { it.status == ServerStatus.FAILED }
+                .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+        } else {
+            compareBy<VpnServer> { it.status == ServerStatus.FAILED }
+                .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+        }
+        val sortedCandidates = regularCandidates.sortedWith(comparator)
+
+        DiagnosticLogger.info(
+            LogCategory.WATCHDOG,
+            "Автовозврат с TgOnly: проверяю обычные серверы (${sortedCandidates.size} шт., лимит ≤ $pingLimitMs мс)..."
+        )
+
+        for (batch in sortedCandidates.chunked(6)) {
+            if (!currentCoroutineContext().isActive) return false
+            val results = coroutineScope {
+                batch.map { candidate ->
+                    async(Dispatchers.IO) {
+                        ServerPinger.pingSingleServerReal(
+                            context = this@RuFlowVpnService,
+                            server = candidate,
+                            maxResponseMs = pingLimitMs,
+                            skipConnectivityProbe = true,
+                            verifyThroughXray = true,
+                            allowExtendedSingleServerLimit = false
+                        ).first
+                    }
+                }.awaitAll()
+            }
+            val bestHealthy = results
+                .filter { it.status == ServerStatus.HEALTHY }
+                .minByOrNull { it.latencyMs ?: Int.MAX_VALUE }
+            if (bestHealthy != null) {
+                VpnRuntimeState.addLog(
+                    "success",
+                    "Обычный сервер «${bestHealthy.name}» снова доступен (${bestHealthy.latencyMs} мс) — возвращаюсь с TgOnly."
+                )
+                failedIdsInSession.clear()
+                updateServerInPool(bestHealthy, persist = true)
+                return startTunnelForServer(bestHealthy, stopServiceOnCoreFailure = false)
+            }
+        }
+        return false
     }
 
     private suspend fun attemptFailoverSwitch(reason: String) {
@@ -1180,7 +1310,7 @@ class RuFlowVpnService : VpnService() {
         // Tier 2: Previously FAILED servers (in case they recovered since the last check)
         val allRegularCandidates = VpnRuntimeState.serverPool
             .filter {
-                !VpnRuntimeState.isEmergencyProtocol(it.protocol) &&
+                !VpnRuntimeState.isSpecialPinnedServer(it) &&
                     it.id !in failedIdsInSession
             }
 
@@ -1267,9 +1397,58 @@ class RuFlowVpnService : VpnService() {
             }
         }
 
-        // Phase 2: Experimental Emergency Fallback — activated ONLY when NO regular VPN servers work at all!
+        // Phase 2A: Non-experimental Telegram-only LTE/5G fallback when enabled by user
+        val attemptedEmergencyLabels = ArrayList<String>(3)
+        if (settings.tgOnlyServerEnabled &&
+            settings.tgOnlyAutoFallback &&
+            TelegramOnlyServer.SERVER_ID !in failedIdsInSession
+        ) {
+            attemptedEmergencyLabels.add("LTE/5G TgOnly")
+            DiagnosticLogger.info(
+                LogCategory.WATCHDOG,
+                "Рабочие обычные VPN-серверы не найдены — Watchdog переключается на LTE/5G TgOnly (только Telegram)"
+            )
+            VpnRuntimeState.addLog(
+                "warning",
+                "Рабочие обычные серверы не найдены — включаю LTE/5G TgOnly (только Telegram)..."
+            )
+            val tgOnlyServer = TelegramOnlyServer.buildServer()
+            val started = startTunnelForServer(tgOnlyServer, startWatchdog = false, stopServiceOnCoreFailure = false)
+            if (started) {
+                delay(1500L)
+                val probe = ServerPinger.probeActiveTunnelTelegramAndGoogle(
+                    checkTelegram = true,
+                    checkGoogle = false
+                )
+                if (probe.telegramOk) {
+                    val verified = tgOnlyServer.copy(
+                        latencyMs = probe.avgLatencyMs,
+                        status = ServerStatus.HEALTHY,
+                        telegramOk = true,
+                        googleOk = null
+                    )
+                    VpnRuntimeState.setActiveServer(verified)
+                    updateServerInPool(verified, persist = false)
+                    VpnRuntimeState.addLog(
+                        "success",
+                        "Подключён резервный сервер «${verified.name}» (${probe.avgLatencyMs ?: "—"} мс). Остальные сайты идут напрямую."
+                    )
+                    startWatchdogLoop(verified)
+                    return
+                } else {
+                    failedIdsInSession.add(TelegramOnlyServer.SERVER_ID)
+                    DiagnosticLogger.warn(
+                        LogCategory.WATCHDOG,
+                        "Резервный сервер LTE/5G TgOnly не ответил на проверку Telegram."
+                    )
+                }
+            } else {
+                failedIdsInSession.add(TelegramOnlyServer.SERVER_ID)
+            }
+        }
+
+        // Phase 2B: Experimental Emergency Fallback — activated ONLY when NO regular VPN servers work at all!
         val emergencyOrder = resolveEmergencyFailoverOrder(settings)
-        val attemptedEmergencyLabels = ArrayList<String>(2)
 
         for (protocol in emergencyOrder) {
             when (protocol) {
@@ -1478,6 +1657,8 @@ class RuFlowVpnService : VpnService() {
 
         val initialNextWallMs = System.currentTimeMillis() + initialIntervalMinutes * 60_000L
         val initialNextTimeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(initialNextWallMs))
+        // Cancel the separate high-priority cutoff alert so only ONE live status notification is shown
+        cancelCutoffNotification()
         startForegroundCompat(
             buildAutoReconnectStandbyNotification(
                 nextTimeStr = initialNextTimeStr,
@@ -1712,6 +1893,13 @@ class RuFlowVpnService : VpnService() {
                 stopPendingIntent
             )
             .build()
+    }
+
+    private fun cancelCutoffNotification() {
+        runCatching {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(NOTIF_CUTOFF_ID)
+        }
     }
 
     private fun postCutoffNotification(body: String) {

@@ -178,7 +178,11 @@ data class WatchdogSettings(
     val tgWsProxyEnabled: Boolean = false,
     val tgWsCustomCfDomain: String = "",
     val freeExperimentalServersEnabled: Boolean = false,
-    val emergencyFallbackPriority: EmergencyFallbackPriority = EmergencyFallbackPriority.BYEDPI_FIRST
+    val emergencyFallbackPriority: EmergencyFallbackPriority = EmergencyFallbackPriority.BYEDPI_FIRST,
+    val tgOnlyServerEnabled: Boolean = false,
+    val tgOnlyAutoFallback: Boolean = false,
+    val tgOnlyAutoReturnEnabled: Boolean = false,
+    val tgOnlyAutoReturnIntervalMinutes: Int = 5
 )
 
 @Immutable

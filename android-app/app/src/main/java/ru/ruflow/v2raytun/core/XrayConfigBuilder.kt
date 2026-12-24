@@ -29,6 +29,8 @@ object XrayConfigBuilder {
 
         val isByeDpi = server.protocol == VpnProtocol.BYEDPI
         val isTgWsOnly = server.protocol == VpnProtocol.TG_WS_PROXY
+        val isTgOnlyVless = TelegramOnlyServer.isTgOnlyServer(server)
+        val isTelegramOnlyRouting = isTgWsOnly || isTgOnlyVless
 
         // Split DNS:
         // - Russian domains -> 77.88.8.8 (routed direct)
@@ -186,7 +188,7 @@ object XrayConfigBuilder {
         }
         val proxyOutbound = buildProxyOutbound(server, useLocalByeDpiSocks)
         val outbounds = JSONArray().apply {
-            if (isTgWsOnly) {
+            if (isTelegramOnlyRouting) {
                 put(directOutbound)
                 put(proxyOutbound)
             } else {
@@ -240,7 +242,7 @@ object XrayConfigBuilder {
                     put("type", "field")
                     put("inboundTag", JSONArray().put("dns-in"))
                     put("ip", JSONArray().put("1.1.1.1").put("8.8.8.8"))
-                    put("outboundTag", if (isTgWsOnly || isByeDpi) "direct" else "proxy")
+                    put("outboundTag", if (isTelegramOnlyRouting || isByeDpi) "direct" else "proxy")
                 }
             )
             // Send Russian DNS lookups directly
@@ -264,8 +266,8 @@ object XrayConfigBuilder {
                     }
                 )
             }
-            if (isTgWsOnly) {
-                // Route Telegram DC IP ranges and Telegram domains through local TgWsProxyBridge (127.0.0.1:10901)
+            if (isTelegramOnlyRouting) {
+                // Route Telegram DC IP ranges and Telegram domains through Telegram-only proxy (direct for all other traffic)
                 put(
                     JSONObject().apply {
                         put("type", "field")

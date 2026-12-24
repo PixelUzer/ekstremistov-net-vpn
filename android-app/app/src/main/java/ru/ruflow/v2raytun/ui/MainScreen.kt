@@ -120,6 +120,7 @@ import kotlinx.coroutines.launch
 import ru.ruflow.v2raytun.core.ExperimentalFreeServers
 import ru.ruflow.v2raytun.core.RuBypassEngine
 import ru.ruflow.v2raytun.core.ServerPinger
+import ru.ruflow.v2raytun.core.TelegramOnlyServer
 import ru.ruflow.v2raytun.model.AppUpdateState
 import ru.ruflow.v2raytun.model.ConfigGroup
 import ru.ruflow.v2raytun.model.ConnectionState
@@ -297,6 +298,7 @@ fun MainAppScreen(
     val diagnosticRecords by viewModel.diagnosticRecords.collectAsState()
     val selfCheck by viewModel.selfCheck.collectAsState()
     val isPinging by viewModel.isPinging.collectAsState()
+    val pingingGroupId by viewModel.pingingGroupId.collectAsState()
     val pingingServerId by viewModel.pingingServerId.collectAsState()
     val pingSummary by viewModel.pingSummary.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
@@ -447,6 +449,7 @@ fun MainAppScreen(
                     configGroups = configGroups,
                     refreshingGroupId = refreshingGroupId,
                     isPinging = isPinging,
+                    pingingGroupId = pingingGroupId,
                     pingingServerId = pingingServerId,
                     pingSummary = pingSummary,
                     onToggleVpn = {
@@ -462,6 +465,7 @@ fun MainAppScreen(
                     onPause15Min = { viewModel.pauseVpnFor15Minutes() },
                     onStopCompletely = { viewModel.stopVpnService() },
                     onPingAll = { viewModel.pingAllServers() },
+                    onPingGroup = { groupId -> viewModel.pingGroupServers(groupId) },
                     onPingSingleServer = { viewModel.pingSingleServer(it) },
                     onExportSingleServer = { server ->
                         exportTarget = ExportChoiceTarget.Single(server)
@@ -785,12 +789,14 @@ private fun HomeServersTab(
     configGroups: List<ConfigGroup>,
     refreshingGroupId: String?,
     isPinging: Boolean,
+    pingingGroupId: String?,
     pingingServerId: String?,
     pingSummary: String?,
     onToggleVpn: () -> Unit,
     onPause15Min: () -> Unit,
     onStopCompletely: () -> Unit,
     onPingAll: () -> Unit,
+    onPingGroup: (String) -> Unit,
     onPingSingleServer: (VpnServer) -> Unit,
     onExportSingleServer: (VpnServer) -> Unit,
     onSelectServer: (VpnServer) -> Unit,
@@ -823,17 +829,25 @@ private fun HomeServersTab(
 
     val emergencyServers = remember(filteredServers) {
         filteredServers.filter {
-            it.protocol == VpnProtocol.BYEDPI || it.protocol == VpnProtocol.TG_WS_PROXY
+            it.protocol == VpnProtocol.BYEDPI ||
+                it.protocol == VpnProtocol.TG_WS_PROXY ||
+                TelegramOnlyServer.isTgOnlyServer(it)
         }
     }
     val regularServers = remember(servers) {
         servers.filterNot {
-            it.protocol == VpnProtocol.BYEDPI || it.protocol == VpnProtocol.TG_WS_PROXY
+            it.protocol == VpnProtocol.BYEDPI ||
+                it.protocol == VpnProtocol.TG_WS_PROXY ||
+                TelegramOnlyServer.isTgOnlyServer(it)
         }
     }
     val regularFilteredByGroup = remember(filteredServers) {
         filteredServers
-            .filterNot { it.protocol == VpnProtocol.BYEDPI || it.protocol == VpnProtocol.TG_WS_PROXY }
+            .filterNot {
+                it.protocol == VpnProtocol.BYEDPI ||
+                    it.protocol == VpnProtocol.TG_WS_PROXY ||
+                    TelegramOnlyServer.isTgOnlyServer(it)
+            }
             .groupBy { it.groupId }
     }
     val hasSubscriptions = remember(configGroups) { configGroups.any { it.isSubscription } }
@@ -1363,9 +1377,11 @@ private fun HomeServersTab(
                             serverCount = groupServers.size,
                             isCollapsed = isCollapsed,
                             isRefreshing = refreshingGroupId == group.id,
+                            isPingingGroup = isPinging && pingingGroupId == group.id,
                             onToggleCollapse = {
                                 collapsedGroupIds = if (isCollapsed) collapsedGroupIds - group.id else collapsedGroupIds + group.id
                             },
+                            onPingGroup = { onPingGroup(group.id) },
                             onRefresh = { onRefreshSubscription(group.id) },
                             onExport = { onExportGroup(group.id) },
                             onDelete = { onDeleteGroup(group.id) }
@@ -1375,9 +1391,11 @@ private fun HomeServersTab(
                             group = group,
                             serverCount = groupServers.size,
                             isCollapsed = isCollapsed,
+                            isPingingGroup = isPinging && pingingGroupId == group.id,
                             onToggleCollapse = {
                                 collapsedGroupIds = if (isCollapsed) collapsedGroupIds - group.id else collapsedGroupIds + group.id
                             },
+                            onPingGroup = { onPingGroup(group.id) },
                             onExport = { onExportGroup(group.id) },
                             onDelete = { onDeleteGroup(group.id) }
                         )
@@ -1411,7 +1429,9 @@ private fun SubscriptionGroupHeaderCard(
     serverCount: Int,
     isCollapsed: Boolean,
     isRefreshing: Boolean,
+    isPingingGroup: Boolean,
     onToggleCollapse: () -> Unit,
+    onPingGroup: () -> Unit,
     onRefresh: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
@@ -1485,9 +1505,25 @@ private fun SubscriptionGroupHeaderCard(
                     )
                 }
                 IconButton(
+                    onClick = onPingGroup,
+                    enabled = isPingingGroup || serverCount > 0,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    if (isPingingGroup) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = "Пинг подписки",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                IconButton(
                     onClick = onRefresh,
                     enabled = !isRefreshing,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(32.dp)
                 ) {
                     if (isRefreshing) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -1496,24 +1532,24 @@ private fun SubscriptionGroupHeaderCard(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Обновить подписку",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                IconButton(onClick = onExport, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onExport, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
                         contentDescription = "Скопировать конфиги подписки",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Удалить подписку",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
                 Icon(
@@ -1607,7 +1643,9 @@ private fun ManualConfigGroupHeaderCard(
     group: ConfigGroup,
     serverCount: Int,
     isCollapsed: Boolean,
+    isPingingGroup: Boolean,
     onToggleCollapse: () -> Unit,
+    onPingGroup: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1678,20 +1716,40 @@ private fun ManualConfigGroupHeaderCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onExport, modifier = Modifier.size(34.dp)) {
+                IconButton(
+                    onClick = onPingGroup,
+                    enabled = isPingingGroup || serverCount > 0,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    if (isPingingGroup) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Speed,
+                            contentDescription = "Пинг группы",
+                            tint = if (group.id == ExperimentalFreeServers.FREE_GROUP_ID) {
+                                AmberWarning
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = onExport, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.ContentCopy,
                         contentDescription = "Экспортировать группу",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Удалить группу",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
                 Icon(
@@ -1766,7 +1824,8 @@ private fun V2RayNgServerCard(
 ) {
     val isByeDpi = server.protocol == VpnProtocol.BYEDPI
     val isTgWs = server.protocol == VpnProtocol.TG_WS_PROXY
-    val isEmergency = isByeDpi || isTgWs
+    val isTgOnly = TelegramOnlyServer.isTgOnlyServer(server)
+    val isEmergency = isByeDpi || isTgWs || isTgOnly
     // Classic v2rayNG profile card with crisp Material 3 surface + left selection accent bar
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1822,6 +1881,7 @@ private fun V2RayNgServerCard(
                         text = when {
                             isByeDpi -> "ByeDPI · Локальный обход DPI (без VPN · 0% в фоне)"
                             isTgWs -> "TG WS Proxy · Обход Telegram (tg-ws-proxy-rs · 0% в фоне)"
+                            isTgOnly -> "Только для Telegram · остальные сайты напрямую"
                             else -> "${server.protocol.label} · ${server.host}:${server.port}"
                         },
                         fontSize = 12.sp,
@@ -1837,6 +1897,7 @@ private fun V2RayNgServerCard(
                 val latencyLabel = when {
                     server.status == ServerStatus.FAILED -> "Сбой"
                     isEmergency && server.latencyMs != null -> "${server.latencyMs} мс"
+                    isTgOnly -> "ТГ-only"
                     isTgWs -> "ТГ-обход"
                     isByeDpi -> "Экстренный"
                     server.latencyMs != null -> "${server.latencyMs} мс"
@@ -1874,7 +1935,7 @@ private fun V2RayNgServerCard(
                     )
                 }
 
-                if (!isEmergency) {
+                if (!isEmergency || isTgOnly) {
                     IconButton(onClick = onPingSingle, enabled = !isTesting, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Speed,
@@ -1883,6 +1944,9 @@ private fun V2RayNgServerCard(
                             modifier = Modifier.size(17.dp)
                         )
                     }
+                }
+
+                if (!isEmergency) {
 
                     IconButton(onClick = onExportSingle, modifier = Modifier.size(32.dp)) {
                         Icon(
@@ -2649,6 +2713,158 @@ private fun WatchdogSettingsTab(
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("ОК")
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "tg_only_bypass_card") {
+            var returnIntervalInput by remember(settings.tgOnlyAutoReturnIntervalMinutes) {
+                mutableStateOf(settings.tgOnlyAutoReturnIntervalMinutes.toString())
+            }
+            val returnPresets = listOf(1, 3, 5, 10, 15)
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (settings.tgOnlyServerEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Обход только для Telegram (LTE/5G TgOnly)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = TelegramOnlyServer.NOTICE_TEXT,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    SettingSwitchRow(
+                        title = "Включить сервер только для Telegram",
+                        checked = settings.tgOnlyServerEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings(settings.copy(tgOnlyServerEnabled = enabled))
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val subAlpha = if (settings.tgOnlyServerEnabled) 1f else 0.45f
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Автопереключение, если остальные конфиги не работают",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = subAlpha),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            )
+                            Switch(
+                                checked = settings.tgOnlyServerEnabled && settings.tgOnlyAutoFallback,
+                                enabled = settings.tgOnlyServerEnabled,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(tgOnlyAutoFallback = enabled))
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Автовозврат на обычные серверы, когда они станут доступны",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = subAlpha),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            )
+                            Switch(
+                                checked = settings.tgOnlyServerEnabled && settings.tgOnlyAutoReturnEnabled,
+                                enabled = settings.tgOnlyServerEnabled,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(tgOnlyAutoReturnEnabled = enabled))
+                                }
+                            )
+                        }
+
+                        if (settings.tgOnlyServerEnabled && settings.tgOnlyAutoReturnEnabled) {
+                            Text(
+                                text = "Интервал проверки обычных серверов: каждые ${settings.tgOnlyAutoReturnIntervalMinutes} мин",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                returnPresets.forEach { mins ->
+                                    FilterChip(
+                                        selected = settings.tgOnlyAutoReturnIntervalMinutes == mins,
+                                        onClick = {
+                                            returnIntervalInput = mins.toString()
+                                            onUpdateSettings(settings.copy(tgOnlyAutoReturnIntervalMinutes = mins))
+                                        },
+                                        label = { Text("${mins}м", fontSize = 12.sp, maxLines = 1) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = returnIntervalInput,
+                                    onValueChange = { value ->
+                                        returnIntervalInput = value.filter { it.isDigit() }.take(2)
+                                    },
+                                    label = { Text("Интервал (1–60 мин)", fontSize = 12.sp) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        val parsed = returnIntervalInput.toIntOrNull()?.coerceIn(1, 60)
+                                        if (parsed != null) {
+                                            returnIntervalInput = parsed.toString()
+                                            onUpdateSettings(settings.copy(tgOnlyAutoReturnIntervalMinutes = parsed))
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("ОК")
+                                }
+                            }
                         }
                     }
                 }
