@@ -875,4 +875,17 @@ test('zipBuilder & Android 16 repo: creates valid ZIP archive and verifies real 
   assert.match(mainScreenContent, /val mainHandler = Handler\(Looper\.getMainLooper\(\)\)/);
   assert.match(mainScreenContent, /val supportsDynamicColor = Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.S/);
   assert.match(mainScreenContent, /Доступно на Android 12\+/);
+
+  // 19. Xray-core v26.12.22 flat outbound settings (legacy settings.vnext / settings.servers removed)
+  const outboundsSection = xrayConfigContent.slice(
+    xrayConfigContent.indexOf('private fun buildTgWsOutbound('),
+    xrayConfigContent.indexOf('private fun buildHysteria2Outbound(')
+  );
+  assert.doesNotMatch(outboundsSection, /put\(\s*"vnext"/);
+  assert.doesNotMatch(outboundsSection, /put\(\s*"servers"/);
+  assert.doesNotMatch(outboundsSection, /put\(\s*"users"/);
+  assert.match(outboundsSection, /put\("id", userId\.ifEmpty/);
+  assert.match(outboundsSection, /put\("encryption", query\["encryption"\]/);
+  assert.match(outboundsSection, /put\("password", password\)/);
+  assert.match(outboundsSection, /put\("method", method\)/);
 });
