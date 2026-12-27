@@ -225,7 +225,11 @@ object VpnRuntimeState {
         if (_activeServer.value == null && serverPool.isNotEmpty()) {
             val savedActiveId = SubscriptionParser.loadActiveServerId(context)
             val restored = savedActiveId?.let { id -> serverPool.firstOrNull { it.id == id } }
-                ?: selectPreferredInitialServer(serverPool, loadedSettings.deprioritizeRussiaInFailover)
+                ?: selectPreferredInitialServer(
+                    serverPool,
+                    loadedSettings.deprioritizeRussiaInFailover,
+                    loadedSettings.deprioritizeNonEuUsCaInFailover
+                )
             if (restored != null) {
                 _activeServer.value = restored
             }
@@ -260,17 +264,19 @@ object VpnRuntimeState {
 
     fun selectPreferredInitialServer(
         servers: List<VpnServer>,
-        deprioritizeRussia: Boolean = watchdogSettings.deprioritizeRussiaInFailover
+        deprioritizeRussia: Boolean = watchdogSettings.deprioritizeRussiaInFailover,
+        deprioritizeNonEuUsCa: Boolean = watchdogSettings.deprioritizeNonEuUsCaInFailover
     ): VpnServer? {
         if (servers.isEmpty()) return null
         val regularServers = servers.filterNot { isSpecialPinnedServer(it) }
         val basePool = if (regularServers.isNotEmpty()) regularServers else servers
         val nonFailed = basePool.filter { it.status != ServerStatus.FAILED }
         val pool = if (nonFailed.isNotEmpty()) nonFailed else basePool
-        return if (deprioritizeRussia) {
+        return if (deprioritizeRussia || deprioritizeNonEuUsCa) {
             pool.minWithOrNull(
-                compareBy<VpnServer> { RuBypassEngine.isRussiaServer(it) }
-                    .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                compareBy<VpnServer> {
+                    RuBypassEngine.failoverRegionPriorityRank(it, deprioritizeRussia, deprioritizeNonEuUsCa)
+                }.thenBy { it.latencyMs ?: Int.MAX_VALUE }
             )
         } else {
             pool.minByOrNull { it.latencyMs ?: Int.MAX_VALUE }
@@ -431,7 +437,7 @@ class RuFlowVpnService : VpnService() {
         }
 
         override fun onLost(network: Network) {
-            ServerPinger.updateTrackedPhysicalNetwork(null)
+            ServerPinger.clearTrackedPhysicalNetworkIfMatches(network)
         }
     }
 
@@ -677,9 +683,14 @@ class RuFlowVpnService : VpnService() {
 
     private fun resolveStartupTargetServer(): VpnServer? {
         val deprioritizeRu = VpnRuntimeState.watchdogSettings.deprioritizeRussiaInFailover
+        val deprioritizeOther = VpnRuntimeState.watchdogSettings.deprioritizeNonEuUsCaInFailover
         return VpnRuntimeState.activeServer.value
             ?: pausedServer
-            ?: VpnRuntimeState.selectPreferredInitialServer(VpnRuntimeState.serverPool, deprioritizeRu)
+            ?: VpnRuntimeState.selectPreferredInitialServer(
+                VpnRuntimeState.serverPool,
+                deprioritizeRu,
+                deprioritizeOther
+            )
             ?: VpnRuntimeState.serverPool.firstOrNull()
     }
 
@@ -1233,12 +1244,15 @@ class RuFlowVpnService : VpnService() {
         if (!ServerPinger.hasRealInternetConnectivity(this, forceFresh = true)) return false
 
         val deprioritizeRu = settings.deprioritizeRussiaInFailover
+        val deprioritizeOther = settings.deprioritizeNonEuUsCaInFailover
         val pingLimitMs = settings.pingMaxResponseMs.coerceIn(
             ServerPinger.MIN_PING_MAX_MS,
             ServerPinger.MAX_PING_MAX_MS
         )
-        val comparator = if (deprioritizeRu) {
-            compareBy<VpnServer> { RuBypassEngine.isRussiaServer(it) }
+        val comparator = if (deprioritizeRu || deprioritizeOther) {
+            compareBy<VpnServer> {
+                RuBypassEngine.failoverRegionPriorityRank(it, deprioritizeRu, deprioritizeOther)
+            }
                 .thenBy { it.status == ServerStatus.FAILED }
                 .thenBy { it.latencyMs ?: Int.MAX_VALUE }
         } else {
@@ -1270,7 +1284,11 @@ class RuFlowVpnService : VpnService() {
             }
             val bestHealthy = results
                 .filter { it.status == ServerStatus.HEALTHY }
-                .minByOrNull { it.latencyMs ?: Int.MAX_VALUE }
+                .minWithOrNull(
+                    compareBy<VpnServer> {
+                        RuBypassEngine.failoverRegionPriorityRank(it, deprioritizeRu, deprioritizeOther)
+                    }.thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                )
             if (bestHealthy != null) {
                 VpnRuntimeState.addLog(
                     "success",
@@ -1300,13 +1318,14 @@ class RuFlowVpnService : VpnService() {
         }
 
         val deprioritizeRu = settings.deprioritizeRussiaInFailover
+        val deprioritizeOther = settings.deprioritizeNonEuUsCaInFailover
         val pingLimitMs = settings.pingMaxResponseMs.coerceIn(
             ServerPinger.MIN_PING_MAX_MS,
             ServerPinger.MAX_PING_MAX_MS
         )
 
         // Two-tier failover pool:
-        // Tier 1: Healthy & Untested regular servers (sorted fastest first, RU last if deprioritizeRu)
+        // Tier 1: Healthy & Untested regular servers (sorted by region priority, then fastest first)
         // Tier 2: Previously FAILED servers (in case they recovered since the last check)
         val allRegularCandidates = VpnRuntimeState.serverPool
             .filter {
@@ -1314,9 +1333,10 @@ class RuFlowVpnService : VpnService() {
                     it.id !in failedIdsInSession
             }
 
-        val serverComparator = if (deprioritizeRu) {
-            compareBy<VpnServer> { RuBypassEngine.isRussiaServer(it) }
-                .thenBy { it.latencyMs ?: Int.MAX_VALUE }
+        val serverComparator = if (deprioritizeRu || deprioritizeOther) {
+            compareBy<VpnServer> {
+                RuBypassEngine.failoverRegionPriorityRank(it, deprioritizeRu, deprioritizeOther)
+            }.thenBy { it.latencyMs ?: Int.MAX_VALUE }
         } else {
             compareBy<VpnServer> { it.latencyMs ?: Int.MAX_VALUE }
         }
@@ -1329,10 +1349,15 @@ class RuFlowVpnService : VpnService() {
             .sortedWith(serverComparator)
         val candidates = primaryCandidates + fallbackCandidates
 
+        val priorityNote = when {
+            deprioritizeOther && deprioritizeRu -> ", прочие страны перед РФ, РФ в конце"
+            deprioritizeOther -> ", прочие страны в конце"
+            deprioritizeRu -> ", РФ в конце"
+            else -> ""
+        }
         VpnRuntimeState.addLog(
             "warning",
-            "$reason — ищу рабочий конфиг (пинг ≤ $pingLimitMs мс, кандидатов: ${candidates.size}" +
-                if (deprioritizeRu) ", РФ в конце)..." else ")..."
+            "$reason — ищу рабочий конфиг (пинг ≤ $pingLimitMs мс, кандидатов: ${candidates.size}$priorityNote)..."
         )
         updateStatusNotification(
             title = "Экстремистов.net · Автопереключение...",
@@ -1372,13 +1397,18 @@ class RuFlowVpnService : VpnService() {
 
             val bestHealthy = batchResults
                 .filter { it.status == ServerStatus.HEALTHY }
-                .minByOrNull { it.latencyMs ?: Int.MAX_VALUE }
+                .minWithOrNull(
+                    compareBy<VpnServer> {
+                        RuBypassEngine.failoverRegionPriorityRank(it, deprioritizeRu, deprioritizeOther)
+                    }.thenBy { it.latencyMs ?: Int.MAX_VALUE }
+                )
 
             if (bestHealthy != null) {
-                val ruNote = if (deprioritizeRu && RuBypassEngine.isRussiaServer(bestHealthy)) {
-                    " [резервный РФ]"
-                } else {
-                    ""
+                val rank = RuBypassEngine.failoverRegionPriorityRank(bestHealthy, deprioritizeRu, deprioritizeOther)
+                val ruNote = when (rank) {
+                    2 -> " [резервный РФ]"
+                    1 -> " [резервный регион]"
+                    else -> ""
                 }
                 VpnRuntimeState.addLog(
                     "success",

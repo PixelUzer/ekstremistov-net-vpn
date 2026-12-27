@@ -592,4 +592,186 @@ object RuBypassEngine {
         }
         return false
     }
+
+    // Two-letter ISO regional indicator flag emoji pairs for Europe (excluding RU/UA/BY/TR), USA, and Canada
+    private val preferredEuUsCaFlags = setOf(
+        "🇪🇺", "🇺🇸", "🇨🇦",
+        "🇩🇪", "🇳🇱", "🇫🇮", "🇵🇱", "🇫🇷", "🇬🇧", "🇸🇪", "🇨🇭", "🇦🇹",
+        "🇪🇸", "🇮🇹", "🇨🇿", "🇱🇻", "🇱🇹", "🇪🇪", "🇳🇴", "🇩🇰", "🇧🇪",
+        "🇮🇪", "🇵🇹", "🇷🇴", "🇧🇬", "🇭🇺", "🇸🇰", "🇸🇮", "🇭🇷", "🇬🇷",
+        "🇱🇺", "🇮🇸", "🇨🇾", "🇲🇹", "🇱🇮", "🇲🇨", "🇸🇲", "🇦🇩"
+    )
+
+    private val preferredEuUsCaTokenRegex = Regex(
+        "(^|[^a-zа-яё])(eu|usa|de|nl|fi|pl|fr|uk|gb|se|ch|es|cz|lv|lt|ee|dk|ie|pt|ro|bg|hu|sk|si|hr|gr|lu|cy|mt|ca)([^a-zа-яё]|$)"
+    )
+
+    private val preferredEuUsCaKeywords = listOf(
+        "европ", "europe",
+        "сша", "америк", "united states", "new york", "los angeles", "miami", "dallas", "chicago", "seattle", "ashburn", "silicon valley", "san jose",
+        "канад", "canada", "toronto", "montreal", "vancouver",
+        "герман", "germany", "frankfurt", "франкфурт", "berlin", "берлин", "munich", "мюнхен", "nuremberg", "falkenstein",
+        "нидерланд", "голланди", "netherlands", "holland", "amsterdam", "амстердам",
+        "финлянд", "финск", "finland", "helsinki", "хельсинки",
+        "польш", "польск", "poland", "warsaw", "варшав",
+        "франц", "france", "paris", "париж", "strasbourg",
+        "великобритан", "англия", "англии", "британ", "united kingdom", "britain", "england", "london", "лондон",
+        "швеци", "sweden", "stockholm", "стокгольм",
+        "швейцар", "switzerland", "zurich", "цюрих", "geneva", "женев",
+        "австри", "austria", "vienna", "вена",
+        "испан", "spain", "madrid", "мадрид", "barcelona", "барселон",
+        "итал", "italy", "milan", "милан", "rome", "рим",
+        "чехи", "czech", "prague", "прага",
+        "латви", "latvia", "riga", "рига",
+        "литв", "lithuania", "vilnius", "вильнюс",
+        "эстон", "estonia", "tallinn", "таллин",
+        "норвег", "norway", "oslo", "осло",
+        "дани", "denmark", "copenhagen", "копенгаген",
+        "бельги", "belgium", "brussels", "брюссел",
+        "ирланд", "ireland", "dublin", "дублин",
+        "португал", "portugal", "lisbon", "лиссабон",
+        "румын", "romania", "bucharest", "бухарест",
+        "болгар", "bulgaria", "sofia", "софия",
+        "венгр", "hungary", "budapest", "будапешт",
+        "словак", "slovakia", "bratislava",
+        "словен", "slovenia", "ljubljana",
+        "хорват", "croatia", "zagreb",
+        "греци", "greece", "athens", "афин",
+        "люксембург", "luxembourg",
+        "исланд", "iceland", "reykjavik",
+        "кипр", "cyprus", "limassol", "nicosia",
+        "мальт", "malta"
+    )
+
+    private val preferredEuUsCaTlds = listOf(
+        ".de", ".nl", ".fi", ".pl", ".fr", ".uk", ".se", ".ch", ".at", ".es", ".it",
+        ".cz", ".lv", ".lt", ".ee", ".no", ".dk", ".be", ".ie", ".pt", ".ro", ".bg",
+        ".hu", ".sk", ".si", ".hr", ".gr", ".lu", ".is", ".cy", ".mt", ".eu", ".us", ".ca"
+    )
+
+    private val otherRegionTokenRegex = Regex(
+        "(^|[^a-zа-яё])(ua|uz|mz|kz|by|tr|am|ge|az|kg|tj|tm|md|ae|il|jp|sg|hk|kr|tw|cn|th|vn|ph|br|ar|mx|cl|co|za|eg|ng|ke|au|nz|sa|qa)([^a-zа-яё]|$)"
+    )
+
+    private val otherRegionKeywords = listOf(
+        "украин", "ukraine", "киев", "kyiv", "kiev", "одесс", "odessa", "харьков", "kharkiv", "львов", "lviv",
+        "узбекистан", "uzbekistan", "ташкент", "tashkent",
+        "мозамбик", "мазамбик", "mozambique", "maputo",
+        "казахстан", "kazakhstan", "алматы", "almaty", "астана", "astana",
+        "беларус", "белорус", "belarus", "минск", "minsk",
+        "турци", "турецк", "turkey", "türkiye", "turkiye", "стамбул", "istanbul", "анкар", "ankara",
+        "армени", "armenia", "ереван", "yerevan",
+        "грузи", "georgia", "тбилиси", "tbilisi",
+        "азербайджан", "azerbaijan", "баку", "baku",
+        "кыргызстан", "киргизи", "kyrgyzstan", "бишкек", "bishkek",
+        "таджикистан", "tajikistan", "душанбе", "dushanbe",
+        "туркменистан", "туркмени", "turkmenistan",
+        "молдов", "молдави", "moldova", "кишинев", "chisinau",
+        "оаэ", "uae", "дубай", "dubai", "абу-даби", "abu dhabi",
+        "израил", "israel", "тель-авив", "tel aviv",
+        "япони", "japan", "токио", "tokyo", "осак", "osaka",
+        "сингапур", "singapore",
+        "гонконг", "hong kong",
+        "коре", "korea", "сеул", "seoul",
+        "тайван", "taiwan", "тайбэй", "taipei",
+        "кита", "china", "пекин", "beijing", "шанхай", "shanghai",
+        "инди", "india", "мумба", "mumbai", "дели", "delhi",
+        "таиланд", "тайланд", "thailand", "бангкок", "bangkok",
+        "вьетнам", "vietnam", "ханой", "hanoi", "хошимин",
+        "индонез", "indonesia", "джакарт", "jakarta", "бали", "bali",
+        "малайз", "malaysia", "куала-лумпур",
+        "филиппин", "philippines", "манил", "manila",
+        "бразил", "brazil", "сан-паулу", "sao paulo",
+        "аргентин", "argentina", "буэнос-айрес",
+        "мексик", "mexico",
+        "чили", "chile",
+        "колумб", "colombia",
+        "юар", "south africa", "йоханнесбург", "johannesburg",
+        "египет", "egypt", "каир", "cairo",
+        "нигери", "nigeria", "лагос", "lagos",
+        "кени", "kenya", "найроби", "nairobi",
+        "австрал", "australia", "сидней", "sydney", "мельбурн",
+        "новая зеланд", "new zealand",
+        "саудовск", "saudi", "катар", "qatar", "доха", "doha",
+        "пакистан", "pakistan", "бангладеш", "bangladesh",
+        "иран", "iran", "венесуэл", "venezuela", "перу", "peru",
+        "марокко", "morocco", "тунис", "tunisia", "алжир", "algeria",
+        "ангол", "angola", "гана", "ghana", "танзан", "tanzania"
+    )
+
+    private val otherRegionTlds = listOf(
+        ".ua", ".uz", ".mz", ".kz", ".by", ".tr", ".am", ".ge", ".az",
+        ".kg", ".tj", ".tm", ".md", ".ae", ".il", ".jp", ".sg", ".hk",
+        ".kr", ".tw", ".cn", ".in", ".th", ".vn", ".id", ".my", ".ph",
+        ".br", ".ar", ".mx", ".cl", ".co", ".za", ".eg", ".ng", ".ke",
+        ".au", ".nz", ".sa", ".qa"
+    )
+
+    private fun extractFlagEmojis(text: String): List<String> {
+        val flags = ArrayList<String>()
+        var i = 0
+        while (i < text.length) {
+            val cp1 = text.codePointAt(i)
+            val charCount1 = Character.charCount(cp1)
+            if (cp1 in 0x1F1E6..0x1F1FF && i + charCount1 < text.length) {
+                val cp2 = text.codePointAt(i + charCount1)
+                val charCount2 = Character.charCount(cp2)
+                if (cp2 in 0x1F1E6..0x1F1FF) {
+                    flags.add(text.substring(i, i + charCount1 + charCount2))
+                    i += charCount1 + charCount2
+                    continue
+                }
+            }
+            i += charCount1
+        }
+        return flags
+    }
+
+    /**
+     * Returns true when a server is explicitly recognized as outside Europe (EU/UK/CH/NO/IS),
+     * USA, Canada, and Russia (for example Ukraine, Uzbekistan, Mozambique, Kazakhstan,
+     * Belarus, Turkey, Asia, Africa, Middle East, Latin America, Oceania).
+     */
+    fun isNonEuUsCaServer(server: VpnServer): Boolean {
+        if (isRussiaServer(server)) return false
+
+        val flags = extractFlagEmojis(server.name)
+        if (flags.isNotEmpty()) {
+            val hasPreferredFlag = flags.any { it in preferredEuUsCaFlags }
+            val hasOtherFlag = flags.any { it != "🇷🇺" && it !in preferredEuUsCaFlags }
+            if (hasOtherFlag && !hasPreferredFlag) return true
+            if (hasPreferredFlag && !hasOtherFlag) return false
+        }
+
+        val lowerName = server.name.lowercase()
+        val isPreferredByText = preferredEuUsCaKeywords.any { lowerName.contains(it) } ||
+            preferredEuUsCaTokenRegex.containsMatchIn(lowerName)
+        if (isPreferredByText) return false
+
+        val isOtherByText = otherRegionKeywords.any { lowerName.contains(it) } ||
+            otherRegionTokenRegex.containsMatchIn(lowerName)
+        if (isOtherByText) return true
+
+        val lowerHost = server.host.trim().lowercase()
+        if (preferredEuUsCaTlds.any { lowerHost.endsWith(it) }) return false
+        if (otherRegionTlds.any { lowerHost.endsWith(it) }) return true
+
+        return false
+    }
+
+    /**
+     * Failover priority rank (lower is tried first):
+     * - 0: Europe (EU/UK/CH/NO/IS) / USA / Canada (or unlabeled / disabled demotion)
+     * - 1: Other countries outside Europe/USA/Canada (Ukraine, Uzbekistan, Mozambique, CIS, Asia, Africa, etc.)
+     * - 2: Russia (Moscow, SPb, 🇷🇺, .ru, etc.)
+     */
+    fun failoverRegionPriorityRank(
+        server: VpnServer,
+        deprioritizeRussia: Boolean,
+        deprioritizeNonEuUsCa: Boolean
+    ): Int {
+        if (deprioritizeRussia && isRussiaServer(server)) return 2
+        if (deprioritizeNonEuUsCa && isNonEuUsCaServer(server)) return 1
+        return 0
+    }
 }

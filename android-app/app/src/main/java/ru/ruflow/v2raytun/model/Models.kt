@@ -171,6 +171,7 @@ data class WatchdogSettings(
     val autoReconnectOnError: Boolean = true,
     val autoReconnectIntervalMinutes: Int = 15,
     val deprioritizeRussiaInFailover: Boolean = true,
+    val deprioritizeNonEuUsCaInFailover: Boolean = false,
     val pauseDurationMinutes: Int = 15,
     val experimentalFeaturesEnabled: Boolean = false,
     val byeDpiEmergencyEnabled: Boolean = false,

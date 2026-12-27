@@ -649,6 +649,7 @@ object SubscriptionParser {
                 put("autoReconnectOnError", settings.autoReconnectOnError)
                 put("autoReconnectIntervalMinutes", settings.autoReconnectIntervalMinutes.coerceIn(5, 120))
                 put("deprioritizeRussiaInFailover", settings.deprioritizeRussiaInFailover)
+                put("deprioritizeNonEuUsCaInFailover", settings.deprioritizeNonEuUsCaInFailover)
                 put("pauseDurationMinutes", settings.pauseDurationMinutes.coerceIn(1, 720))
                 put("experimentalFeaturesEnabled", settings.experimentalFeaturesEnabled)
                 put("byeDpiEmergencyEnabled", settings.byeDpiEmergencyEnabled)
@@ -702,6 +703,7 @@ object SubscriptionParser {
                 autoReconnectOnError = obj.optBoolean("autoReconnectOnError", true),
                 autoReconnectIntervalMinutes = obj.optInt("autoReconnectIntervalMinutes", 15).coerceIn(5, 120),
                 deprioritizeRussiaInFailover = obj.optBoolean("deprioritizeRussiaInFailover", true),
+                deprioritizeNonEuUsCaInFailover = obj.optBoolean("deprioritizeNonEuUsCaInFailover", false),
                 pauseDurationMinutes = obj.optInt("pauseDurationMinutes", 15).coerceIn(1, 720),
                 experimentalFeaturesEnabled = obj.optBoolean("experimentalFeaturesEnabled", false),
                 byeDpiEmergencyEnabled = obj.optBoolean("byeDpiEmergencyEnabled", false),

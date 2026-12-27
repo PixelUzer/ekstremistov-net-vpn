@@ -57,6 +57,12 @@ object ServerPinger {
         trackedPhysicalNetwork = network
     }
 
+    fun clearTrackedPhysicalNetworkIfMatches(network: Network) {
+        if (trackedPhysicalNetwork == network) {
+            trackedPhysicalNetwork = null
+        }
+    }
+
     // Direct upstream endpoints (RU + global, preferring port 443 over TCP 53 which mobile ISPs often block)
     // to distinguish "dead mobile data / Wi-Fi without internet" from "ISP blocked foreign VPN server".
     private val directConnectivityProbes = listOf(

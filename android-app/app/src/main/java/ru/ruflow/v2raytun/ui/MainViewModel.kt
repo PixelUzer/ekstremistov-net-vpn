@@ -261,6 +261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     putExtra(Intent.EXTRA_SUBJECT, "Экстремистов.net — отчёт об ошибках")
                     putExtra(Intent.EXTRA_TEXT, reportText)
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri("Экстремистов.net — лог диагностики", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 activityContext.startActivity(Intent.createChooser(sendIntent, "Отправить лог диагностики"))
@@ -337,15 +338,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         ?: error("Не удалось создать файл в папке Загрузки")
-                    resolver.openOutputStream(itemUri)?.use { out ->
-                        out.write(payloadBytes)
-                        out.flush()
-                    } ?: error("Не удалось открыть поток записи файла")
+                    try {
+                        resolver.openOutputStream(itemUri)?.use { out ->
+                            out.write(payloadBytes)
+                            out.flush()
+                        } ?: error("Не удалось открыть поток записи файла")
 
-                    val completeValues = ContentValues().apply {
-                        put(MediaStore.Downloads.IS_PENDING, 0)
+                        val completeValues = ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING, 0)
+                        }
+                        resolver.update(itemUri, completeValues, null, null)
+                    } catch (writeErr: Throwable) {
+                        runCatching { resolver.delete(itemUri, null, null) }
+                        throw writeErr
                     }
-                    resolver.update(itemUri, completeValues, null, null)
                 } else {
                     @Suppress("DEPRECATION")
                     val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
@@ -805,11 +811,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING || state == ConnectionState.SWITCHING) {
                 stopVpnService()
             }
-            val next = VpnRuntimeState.selectPreferredInitialServer(pinnedServers, sanitized.deprioritizeRussiaInFailover)
+            val next = VpnRuntimeState.selectPreferredInitialServer(
+                pinnedServers,
+                sanitized.deprioritizeRussiaInFailover,
+                sanitized.deprioritizeNonEuUsCaInFailover
+            )
             VpnRuntimeState.setActiveServer(next)
             SubscriptionParser.saveActiveServerId(getApplication(), next?.id)
         } else if (currentActive == null && pinnedServers.isNotEmpty()) {
-            val next = VpnRuntimeState.selectPreferredInitialServer(pinnedServers, sanitized.deprioritizeRussiaInFailover)
+            val next = VpnRuntimeState.selectPreferredInitialServer(
+                pinnedServers,
+                sanitized.deprioritizeRussiaInFailover,
+                sanitized.deprioritizeNonEuUsCaInFailover
+            )
             VpnRuntimeState.setActiveServer(next)
             SubscriptionParser.saveActiveServerId(getApplication(), next?.id)
         } else if (

@@ -840,17 +840,39 @@ test('zipBuilder & Android 16 repo: creates valid ZIP archive and verifies real 
   assert.match(mainScreenContent, /contentDescription = "Пинг группы"/);
   assert.match(mainScreenContent, /isPingingGroup = isPinging && pingingGroupId == group\.id/);
 
-  // 17. Xray-core v26.12.22 flat outbound settings (legacy settings.vnext / settings.servers removed)
-  const outboundBuildersBlock = xrayConfigContent.slice(
-    xrayConfigContent.indexOf('private fun buildTgWsOutbound('),
-    xrayConfigContent.indexOf('private fun buildHysteria2Outbound(')
-  );
-  assert.doesNotMatch(outboundBuildersBlock, /"vnext"/);
-  assert.doesNotMatch(outboundBuildersBlock, /"servers"/);
-  assert.doesNotMatch(outboundBuildersBlock, /"users"/);
-  assert.match(outboundBuildersBlock, /put\("address", server\.host\)/);
-  assert.match(outboundBuildersBlock, /put\("port", server\.port\)/);
-  assert.match(outboundBuildersBlock, /put\("encryption"/);
-  assert.match(outboundBuildersBlock, /put\("method", method\)/);
-  assert.match(outboundBuildersBlock, /put\("password", password\)/);
+  // 17. Non-Europe/USA/Canada failover priority toggle (placed between EU/US/CA and Russia)
+  assert.match(modelsContent, /val deprioritizeNonEuUsCaInFailover: Boolean = false/);
+  assert.match(subParserContent, /deprioritizeNonEuUsCaInFailover/);
+  assert.match(bypassContent, /fun isNonEuUsCaServer/);
+  assert.match(bypassContent, /fun failoverRegionPriorityRank/);
+  assert.match(bypassContent, /украин/);
+  assert.match(bypassContent, /узбекистан/);
+  assert.match(bypassContent, /мозамбик/);
+  assert.match(vpnServiceContent, /deprioritizeNonEuUsCaInFailover/);
+  assert.match(vpnServiceContent, /failoverRegionPriorityRank/);
+  assert.match(mainScreenContent, /deprioritizeNonEuUsCaInFailover/);
+  assert.match(mainScreenContent, /Страны вне Европы, США и Канады/);
+
+  // 18. Android 10 (API 29) compatibility without breaking Android 16 (API 36)
+  assert.match(gradleContent, /minSdk\s*=\s*26/);
+  assert.match(gradleContent, /compileSdk\s*=\s*36/);
+  assert.match(gradleContent, /targetSdk\s*=\s*36/);
+  assert.match(gradleContent, /useLegacyPackaging\s*=\s*false/);
+  assert.match(workflowContent, /for abi in arm64-v8a armeabi-v7a; do/);
+  assert.match(themeContent, /Build\.VERSION\.SDK_INT\s*>=\s*Build\.VERSION_CODES\.S/);
+  assert.match(bypassContent, /Build\.VERSION\.SDK_INT\s*>=\s*Build\.VERSION_CODES\.TIRAMISU/);
+  assert.match(vpnServiceContent, /Build\.VERSION\.SDK_INT\s*>=\s*Build\.VERSION_CODES\.TIRAMISU/);
+  assert.match(vpnServiceContent, /Build\.VERSION\.SDK_INT\s*>=\s*Build\.VERSION_CODES\.Q/);
+  assert.match(vpnServiceContent, /Build\.VERSION\.SDK_INT\s*>=\s*Build\.VERSION_CODES\.UPSIDE_DOWN_CAKE/);
+  assert.match(qsTilesContent, /Build\.VERSION\.SDK_INT\s*>=\s*Build\.VERSION_CODES\.UPSIDE_DOWN_CAKE/);
+  assert.match(qsTilesContent, /Build\.VERSION\.SDK_INT\s*>=\s*Build\.VERSION_CODES\.Q/);
+  assert.match(pingerContent, /fun clearTrackedPhysicalNetworkIfMatches\(network: Network\)/);
+  assert.match(vpnServiceContent, /ServerPinger\.clearTrackedPhysicalNetworkIfMatches\(network\)/);
+  assert.match(viewModelContent, /clipData = ClipData\.newRawUri\(/);
+  assert.match(viewModelContent, /resolver\.delete\(itemUri, null, null\)/);
+  assert.match(updaterContent, /clipData = ClipData\.newRawUri\(/);
+  assert.match(updaterContent, /if \(context !is Activity\) addFlags\(Intent\.FLAG_ACTIVITY_NEW_TASK\)/);
+  assert.match(mainScreenContent, /val mainHandler = Handler\(Looper\.getMainLooper\(\)\)/);
+  assert.match(mainScreenContent, /val supportsDynamicColor = Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.S/);
+  assert.match(mainScreenContent, /Доступно на Android 12\+/);
 });

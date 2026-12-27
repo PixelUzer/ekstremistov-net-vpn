@@ -5,6 +5,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -261,18 +264,20 @@ fun MainAppScreen(
     // into the red error triangle with "Нет интернета".
     var systemNetworkOffline by remember { mutableStateOf(!ServerPinger.hasActiveInternet(context)) }
     DisposableEffect(context) {
+        val mainHandler = Handler(Looper.getMainLooper())
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                systemNetworkOffline = false
+                mainHandler.post { systemNetworkOffline = false }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                systemNetworkOffline = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                mainHandler.post { systemNetworkOffline = !hasInternet }
             }
 
             override fun onLost(network: Network) {
-                systemNetworkOffline = !ServerPinger.hasActiveInternet(context)
+                mainHandler.post { systemNetworkOffline = !ServerPinger.hasActiveInternet(context) }
             }
         }
         val registered = runCatching {
@@ -280,6 +285,7 @@ fun MainAppScreen(
             true
         }.getOrDefault(false)
         onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
             if (registered) {
                 runCatching { cm?.unregisterNetworkCallback(callback) }
             }
@@ -2426,9 +2432,12 @@ private fun WatchdogSettingsTab(
                         }
                     }
                     HorizontalDivider()
+                    val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     SettingSwitchRow(
                         title = "Material You (Dynamic Color, сохраняя #000 в AMOLED)",
-                        checked = dynamicColor,
+                        checked = dynamicColor && supportsDynamicColor,
+                        enabled = supportsDynamicColor,
+                        subtitle = if (supportsDynamicColor) null else "Доступно на Android 12+",
                         onCheckedChange = onToggleDynamicColor
                     )
                 }
@@ -2450,7 +2459,7 @@ private fun WatchdogSettingsTab(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Watchdog автопереключения (Telegram + Google)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        text = "Проверяет доступность Telegram и Google. При отсутствии интернета на устройстве перебор серверов сразу останавливается. Если рабочих нет — полностью отключает VPN и отправляет уведомление Android 16.",
+                        text = "Проверяет доступность Telegram и Google. При отсутствии интернета на устройстве перебор серверов сразу останавливается. Если рабочих нет — полностью отключает VPN и отправляет системное уведомление.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2538,8 +2547,13 @@ private fun WatchdogSettingsTab(
                         checked = settings.deprioritizeRussiaInFailover,
                         onCheckedChange = { onUpdateSettings(settings.copy(deprioritizeRussiaInFailover = it)) }
                     )
+                    SettingSwitchRow(
+                        title = "Страны вне Европы, США и Канады — ниже приоритетом (выше РФ)",
+                        checked = settings.deprioritizeNonEuUsCaInFailover,
+                        onCheckedChange = { onUpdateSettings(settings.copy(deprioritizeNonEuUsCaInFailover = it)) }
+                    )
                     Text(
-                        text = "При автопереключении серверы РФ пробуются только как крайний вариант, если зарубежные недоступны. Порядок в основном списке после пинга не меняется. В фоне при выключенном экране Watchdog автоматически замедляется до 5–8 мин для экономии заряда.",
+                        text = "При автопереключении порядок такой: Европа / США / Канада → прочие страны (Украина, Узбекистан, Мозамбик и др.) → РФ (крайний вариант). Порядок в основном списке после пинга не меняется. В фоне при выключенном экране Watchdog автоматически замедляется до 5–8 мин для экономии заряда.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -3325,15 +3339,31 @@ private fun DiagStatusLine(label: String, value: String, ok: Boolean) {
 private fun SettingSwitchRow(
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    subtitle: String? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = title, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
